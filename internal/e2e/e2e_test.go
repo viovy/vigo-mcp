@@ -1,0 +1,371 @@
+package e2e
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/viovy/vigo-mcp/internal/audit"
+	"github.com/viovy/vigo-mcp/internal/auth"
+	"github.com/viovy/vigo-mcp/internal/client"
+	"github.com/viovy/vigo-mcp/internal/config"
+	mcpserver "github.com/viovy/vigo-mcp/internal/mcp"
+	"github.com/viovy/vigo-mcp/internal/remoteserver"
+)
+
+type mockFixture struct {
+	prom   *httptest.Server
+	am     *httptest.Server
+	hydra  *httptest.Server
+	api    *httptest.Server
+	gwSrv  *httptest.Server
+	auditP string
+	gw     *mcpserver.Gateway
+}
+
+func newFixture(t *testing.T) *mockFixture {
+	t.Helper()
+	validPlanHash := strings.Repeat("c", 64)
+
+	prom := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/query":
+			if strings.Contains(r.URL.Query().Get("query"), "huge_metric") {
+				_, _ = w.Write([]byte(`{"status":"success","data":{"blob":"` + strings.Repeat("m", 5000) + `"}}`))
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"status": "success",
+				"data": map[string]any{
+					"result": []map[string]any{
+						{"metric": map[string]string{"tenant": r.URL.Query().Get("tenant")}, "value": []any{1, "42"}},
+					},
+				},
+			})
+		case "/api/v1/targets":
+			_, _ = w.Write([]byte(`{"status":"success","data":{"activeTargets":[{"labels":{"tenant":"tenant-a"}}]}}`))
+		case "/-/healthy":
+			w.WriteHeader(http.StatusOK)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(prom.Close)
+
+	am := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v2/alerts":
+			_, _ = w.Write([]byte(`[{"labels":{"alertname":"HighCPU","tenant":"tenant-a"},"status":{"state":"active"}}]`))
+		case "/-/healthy":
+			w.WriteHeader(http.StatusOK)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(am.Close)
+
+	hydra := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path != "/admin/oauth2/introspect" {
+			http.NotFound(w, r)
+			return
+		}
+		_ = r.ParseForm()
+		switch r.Form.Get("token") {
+		case "tok-tenant-a-read":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"active": true, "sub": "agent-a", "client_id": "vigo-mcp-m2m",
+				"scope": "vigo:read vigo:plan", "ext": map[string]any{"tenant_id": "tenant-a", "story_id": "STORY-VIGO-0894", "job_id": "job-e2e"},
+			})
+		case "tok-tenant-a-ops":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"active": true, "sub": "ops-a", "client_id": "vigo-mcp-m2m",
+				"scope": "vigo:read vigo:plan vigo:operate", "ext": map[string]any{"tenant_id": "tenant-a"},
+			})
+		case "tok-tenant-a-admin":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"active": true, "sub": "admin-a", "client_id": "vigo-mcp-m2m",
+				"scope": "vigo:read vigo:plan vigo:operate vigo:admin", "ext": map[string]any{"tenant_id": "tenant-a"},
+			})
+		case "tok-tenant-b-read":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"active": true, "sub": "agent-b", "client_id": "vigo-mcp-m2m",
+				"scope": "vigo:read", "ext": map[string]any{"tenant_id": "tenant-b"},
+			})
+		case "tok-no-tenant":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"active": true, "sub": "orphan", "client_id": "vigo-mcp-m2m", "scope": "vigo:read",
+			})
+		case "tok-iazio-mcp":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"active": true, "sub": "iazio", "client_id": "iazio-mcp-gemini", "scope": "vigo:read", "tenant_id": "tenant-a",
+			})
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]any{"active": false})
+		}
+	}))
+	t.Cleanup(hydra.Close)
+
+	proxyHandler := func(w http.ResponseWriter, target *httptest.Server, rawPath string) {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, rawPath, nil)
+		target.Config.Handler.ServeHTTP(rec, req)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(rec.Code)
+		_, _ = io.Copy(w, rec.Body)
+	}
+
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tenant := r.Header.Get(auth.TenantHeaderName)
+		if tenant == "" {
+			http.Error(w, "missing X-Tenant-ID", http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/api/v1/clusters" && r.Method == http.MethodGet:
+			_ = json.NewEncoder(w).Encode([]map[string]any{{"id": "cluster-" + tenant, "tenant_id": tenant}})
+		case r.URL.Path == "/api/v1/solutions", r.URL.Path == "/api/v1/infrastructures", r.URL.Path == "/api/v1/applications":
+			_, _ = w.Write([]byte(`[]`))
+		case r.URL.Path == "/api/v1/observability/health":
+			_, _ = w.Write([]byte(`{"prometheus":"up","alertmanager":"up"}`))
+		case r.URL.Path == "/api/v1/observability/targets":
+			proxyHandler(w, prom, "/api/v1/targets")
+		case r.URL.Path == "/api/v1/observability/alerts":
+			proxyHandler(w, am, "/api/v2/alerts")
+		case r.URL.Path == "/api/v1/observability/metrics":
+			proxyHandler(w, prom, "/api/v1/query?tenant="+tenant+"&query="+r.URL.Query().Get("query"))
+		case r.URL.Path == "/api/v1/lifecycle/plan":
+			_ = json.NewEncoder(w).Encode(map[string]any{"tenant_id": tenant, "plan_hash": validPlanHash})
+		case r.URL.Path == "/api/v1/lifecycle/run":
+			if r.Header.Get(auth.PlanHashHeaderName) != validPlanHash || r.Header.Get(auth.IdempotencyHeaderName) == "" {
+				http.Error(w, "plan hash or idempotency missing", http.StatusPreconditionRequired)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"status": "accepted", "tenant_id": tenant, "plan_hash": validPlanHash})
+		case strings.HasPrefix(r.URL.Path, "/api/v1/clusters/") && r.Method == http.MethodDelete:
+			if r.Header.Get(auth.ApprovalHeaderName) == "" || r.Header.Get(auth.PlanHashHeaderName) != validPlanHash {
+				http.Error(w, "approval required", http.StatusForbidden)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"deleted": true, "tenant_id": tenant})
+		case strings.HasPrefix(r.URL.Path, "/api/v1/federations/") && strings.HasSuffix(r.URL.Path, "/failover"):
+			if r.Header.Get(auth.ApprovalHeaderName) == "" {
+				http.Error(w, "approval required", http.StatusForbidden)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"status": "failover_accepted"})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(api.Close)
+
+	auditP := filepath.Join(t.TempDir(), "vigo-mcp-audit.jsonl")
+	auditLogger, err := audit.OpenFileLogger(auditP)
+	if err != nil {
+		t.Fatalf("OpenFileLogger: %v", err)
+	}
+	t.Cleanup(func() { _ = auditLogger.Close() })
+
+	gw := &mcpserver.Gateway{
+		Client:           client.New(api.URL, api.Client()),
+		Audit:            auditLogger,
+		MaxResponseBytes: 1024,
+		Metrics:          &mcpserver.Metrics{},
+	}
+	h := remoteserver.NewHandler(remoteserver.Config{
+		BasePath:         "/vigo-mcp",
+		ResourceURL:      "https://tian.go.ro/vigo-mcp",
+		AuthorizationURL: "https://tian.go.ro/hydra",
+		AuthEnabled:      true,
+		Introspector:     &auth.HydraIntrospector{AdminURL: hydra.URL, HTTP: hydra.Client()},
+		Gateway:          gw,
+	})
+	gwSrv := httptest.NewServer(h)
+	t.Cleanup(gwSrv.Close)
+
+	return &mockFixture{prom: prom, am: am, hydra: hydra, api: api, gwSrv: gwSrv, auditP: auditP, gw: gw}
+}
+
+type bearerRoundTripper struct {
+	base        http.RoundTripper
+	bearer      string
+	traceparent string
+}
+
+func (b bearerRoundTripper) RoundTrip(r *http.Request) (*http.Response, error) {
+	clone := r.Clone(r.Context())
+	if b.bearer != "" {
+		clone.Header.Set("Authorization", "Bearer "+b.bearer)
+	}
+	if b.traceparent != "" {
+		clone.Header.Set(auth.TraceparentHeaderName, b.traceparent)
+	}
+	return b.base.RoundTrip(clone)
+}
+
+func connectSession(t *testing.T, url, bearer, traceparent string) *mcp.ClientSession {
+	t.Helper()
+	httpClient := &http.Client{Transport: bearerRoundTripper{base: http.DefaultTransport, bearer: bearer, traceparent: traceparent}}
+	mc := mcp.NewClient(&mcp.Implementation{Name: "e2e-test-client", Version: "1.0.0"}, nil)
+	session, err := mc.Connect(context.Background(), &mcp.StreamableClientTransport{
+		Endpoint:   url + "/vigo-mcp/mcp",
+		HTTPClient: httpClient,
+	}, nil)
+	if err != nil {
+		t.Fatalf("Connect(%s) failed: %v", bearer, err)
+	}
+	t.Cleanup(func() { _ = session.Close() })
+	return session
+}
+
+func callText(t *testing.T, s *mcp.ClientSession, tool string, args map[string]any) (string, bool) {
+	t.Helper()
+	res, err := s.CallTool(context.Background(), &mcp.CallToolParams{Name: tool, Arguments: args})
+	if err != nil {
+		t.Fatalf("CallTool(%s) transport error: %v", tool, err)
+	}
+	if len(res.Content) == 0 {
+		return "", res.IsError
+	}
+	tc, ok := res.Content[0].(*mcp.TextContent)
+	if !ok {
+		t.Fatalf("unexpected content type %T", res.Content[0])
+	}
+	return tc.Text, res.IsError
+}
+
+func TestE2EAuthSegregationAndStaticTokenBan(t *testing.T) {
+	f := newFixture(t)
+
+	// Static VIGO_API_TOKEN fallback is rejected at config validation.
+	t.Setenv("VIGO_API_URL", f.api.URL)
+	t.Setenv(config.ProhibitedStaticAuthEnv, "static-forbidden")
+	if err := config.LoadConfig().Validate(); err == nil {
+		t.Fatal("expected config validation error when VIGO_API_TOKEN is set")
+	}
+
+	// Segregated iazio-mcp credential and missing-tenant tokens are denied at HTTP layer.
+	for _, tc := range []struct {
+		tok  string
+		want int
+	}{
+		{"tok-iazio-mcp", http.StatusForbidden},
+		{"tok-no-tenant", http.StatusForbidden},
+		{"tok-expired", http.StatusUnauthorized},
+	} {
+		req, _ := http.NewRequest(http.MethodPost, f.gwSrv.URL+"/vigo-mcp/mcp", strings.NewReader(`{}`))
+		req.Header.Set("Authorization", "Bearer "+tc.tok)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("request failed: %v", err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != tc.want {
+			t.Fatalf("token %q returned HTTP %d, want %d", tc.tok, resp.StatusCode, tc.want)
+		}
+	}
+}
+
+func TestE2ETenancyApprovalsClampingAndAudit(t *testing.T) {
+	f := newFixture(t)
+	planHash := strings.Repeat("c", 64)
+
+	readerA := connectSession(t, f.gwSrv.URL, "tok-tenant-a-read", "00-aaaa-bbbb-01")
+	readerB := connectSession(t, f.gwSrv.URL, "tok-tenant-b-read", "00-bbbb-cccc-01")
+	opsA := connectSession(t, f.gwSrv.URL, "tok-tenant-a-ops", "00-cccc-dddd-01")
+	adminA := connectSession(t, f.gwSrv.URL, "tok-tenant-a-admin", "00-dddd-eeee-01")
+
+	// Multi-tenant isolation: A sees cluster-tenant-a, B sees cluster-tenant-b; spoofing denied.
+	txtA, isErr := callText(t, readerA, "vigo_topology_get", map[string]any{"story_id": "STORY-VIGO-0894", "job_id": "job-e2e"})
+	if isErr || !strings.Contains(txtA, "cluster-tenant-a") || strings.Contains(txtA, "cluster-tenant-b") {
+		t.Fatalf("tenant A topology mismatch: err=%v body=%s", isErr, txtA)
+	}
+	txtB, isErr := callText(t, readerB, "vigo_topology_get", map[string]any{})
+	if isErr || !strings.Contains(txtB, "cluster-tenant-b") || strings.Contains(txtB, "cluster-tenant-a") {
+		t.Fatalf("tenant B topology mismatch: err=%v body=%s", isErr, txtB)
+	}
+	if _, isErr := callText(t, readerA, "vigo_topology_get", map[string]any{"tenant_id": "tenant-b"}); !isErr {
+		t.Fatal("expected cross-tenant spoof to be denied")
+	}
+
+	// Read-only observability & clamping against mock-prometheus and mock-alertmanager.
+	if txt, isErr := callText(t, readerA, "vigo_alerts_list", map[string]any{}); isErr || !strings.Contains(txt, "HighCPU") {
+		t.Fatalf("alerts failed: err=%v body=%s", isErr, txt)
+	}
+	clampedTxt, isErr := callText(t, readerA, "vigo_metrics_query", map[string]any{"query": "huge_metric"})
+	if isErr || len(clampedTxt) > 1024 {
+		t.Fatalf("expected clamped response <= 1024 bytes, err=%v len=%d", isErr, len(clampedTxt))
+	}
+	var clampedMap map[string]any
+	if err := json.Unmarshal([]byte(clampedTxt), &clampedMap); err != nil || clampedMap["truncated"] != true {
+		t.Fatalf("expected valid truncated JSON envelope, err=%v body=%s", err, clampedTxt)
+	}
+
+	// Tier 1 plan succeeds; Tier 2 apply denied for read-only token, missing plan_hash, or missing idempotency_key.
+	if txt, isErr := callText(t, readerA, "vigo_plan_cluster", map[string]any{"cluster_id": "cluster-tenant-a", "action": "apply"}); isErr || !strings.Contains(txt, planHash) {
+		t.Fatalf("plan failed: err=%v body=%s", isErr, txt)
+	}
+	if _, isErr := callText(t, readerA, "vigo_apply_cluster", map[string]any{"cluster_id": "cluster-tenant-a", "plan_hash": planHash, "idempotency_key": "k1"}); !isErr {
+		t.Fatal("expected reader scope to be denied vigo_apply_cluster")
+	}
+	if _, isErr := callText(t, opsA, "vigo_apply_cluster", map[string]any{"cluster_id": "cluster-tenant-a", "plan_hash": "bad", "idempotency_key": "k1"}); !isErr {
+		t.Fatal("expected invalid plan_hash denial")
+	}
+	if _, isErr := callText(t, opsA, "vigo_apply_cluster", map[string]any{"cluster_id": "cluster-tenant-a", "plan_hash": planHash}); !isErr {
+		t.Fatal("expected missing idempotency_key denial")
+	}
+	if txt, isErr := callText(t, opsA, "vigo_apply_cluster", map[string]any{"cluster_id": "cluster-tenant-a", "plan_hash": planHash, "idempotency_key": "k1"}); isErr || !strings.Contains(txt, "accepted") {
+		t.Fatalf("expected apply success, err=%v body=%s", isErr, txt)
+	}
+
+	// Tier 3 destroy & failover require admin scope AND approval_token.
+	if _, isErr := callText(t, opsA, "vigo_destroy_cluster", map[string]any{"cluster_id": "cluster-tenant-a", "plan_hash": planHash, "idempotency_key": "k2", "approval_token": "sig"}); !isErr {
+		t.Fatal("expected ops scope to be denied destroy")
+	}
+	if _, isErr := callText(t, adminA, "vigo_destroy_cluster", map[string]any{"cluster_id": "cluster-tenant-a", "plan_hash": planHash, "idempotency_key": "k2"}); !isErr {
+		t.Fatal("expected destroy without approval_token to be denied")
+	}
+	if txt, isErr := callText(t, adminA, "vigo_destroy_cluster", map[string]any{"cluster_id": "cluster-tenant-a", "plan_hash": planHash, "idempotency_key": "k2", "approval_token": "hmac.ok"}); isErr || !strings.Contains(txt, "deleted") {
+		t.Fatalf("expected destroy success, err=%v body=%s", isErr, txt)
+	}
+	if txt, isErr := callText(t, adminA, "vigo_failover_federation", map[string]any{"federation_id": "fed-1", "idempotency_key": "k3", "approval_token": "hmac.ok"}); isErr || !strings.Contains(txt, "failover_accepted") {
+		t.Fatalf("expected failover success, err=%v body=%s", isErr, txt)
+	}
+
+	// Immutable JSONL audit log captures ALLOW and DENY records with correlation metadata.
+	raw, err := os.ReadFile(f.auditP)
+	if err != nil {
+		t.Fatalf("read audit log: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	var sawAllow, sawDeny, sawClamped bool
+	for _, line := range lines {
+		var rec audit.Record
+		if err := json.Unmarshal([]byte(line), &rec); err != nil {
+			t.Fatalf("invalid audit JSONL line: %v", err)
+		}
+		if rec.Decision == audit.DecisionAllow && rec.StoryID == "STORY-VIGO-0894" && rec.Traceparent == "00-aaaa-bbbb-01" {
+			sawAllow = true
+		}
+		if rec.Decision == audit.DecisionDeny {
+			sawDeny = true
+		}
+		if rec.Truncated && rec.ClampedBytes > 0 {
+			sawClamped = true
+		}
+	}
+	if !sawAllow || !sawDeny || !sawClamped {
+		t.Fatalf("audit incomplete: sawAllow=%v sawDeny=%v sawClamped=%v lines=%d", sawAllow, sawDeny, sawClamped, len(lines))
+	}
+}

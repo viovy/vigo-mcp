@@ -1,0 +1,418 @@
+package mcpserver
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"strings"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/viovy/vigo-mcp/internal/auth"
+	"github.com/viovy/vigo-mcp/internal/client"
+)
+
+const (
+	fieldClusterID      = "cluster_id"
+	fieldAction         = "action"
+	fieldLayer          = "layer"
+	fieldPlanHash       = "plan_hash"
+	fieldIdempotencyKey = "idempotency_key"
+)
+
+// CommonArgs holds optional tenant and audit correlation metadata shared by tools.
+type CommonArgs struct {
+	TenantID string `json:"tenant_id,omitempty" jsonschema:"Optional tenant ID; must match authenticated caller tenant."`
+	StoryID  string `json:"story_id,omitempty" jsonschema:"Optional governing story ID for audit trail correlation."`
+	JobID    string `json:"job_id,omitempty" jsonschema:"Optional execution job ID for audit trail correlation."`
+}
+
+// ClusterRefArgs identifies a target cluster for read or cost queries.
+type ClusterRefArgs struct {
+	CommonArgs
+	ClusterID string `json:"cluster_id" jsonschema:"Target ViGo cluster identifier."`
+}
+
+// DriftArgs optionally filters GitOps drift status to a single cluster.
+type DriftArgs struct {
+	CommonArgs
+	ClusterID string `json:"cluster_id,omitempty" jsonschema:"Optional cluster ID filter."`
+}
+
+// MetricsQueryArgs executes a tenant-scoped PromQL expression via vigo-api.
+type MetricsQueryArgs struct {
+	CommonArgs
+	Query string `json:"query" jsonschema:"PromQL expression evaluated through vigo-api tenant rewriter."`
+}
+
+// PlanClusterArgs requests a dry-run lifecycle plan for a cluster.
+type PlanClusterArgs struct {
+	CommonArgs
+	ClusterID string         `json:"cluster_id" jsonschema:"Target cluster identifier."`
+	Action    string         `json:"action" jsonschema:"Lifecycle action to plan (apply, scale, upgrade, destroy)."`
+	Layer     string         `json:"layer,omitempty" jsonschema:"Optional lifecycle layer."`
+	Workers   int            `json:"workers,omitempty" jsonschema:"Optional desired worker count for scale plans."`
+	Params    map[string]any `json:"params,omitempty" jsonschema:"Optional extra planning parameters."`
+}
+
+// ApplyClusterArgs executes a Tier 2 plan-hash-bound cluster apply.
+type ApplyClusterArgs struct {
+	CommonArgs
+	ClusterID      string `json:"cluster_id" jsonschema:"Target cluster identifier."`
+	Layer          string `json:"layer,omitempty" jsonschema:"Optional lifecycle layer."`
+	PlanHash       string `json:"plan_hash" jsonschema:"64-char lowercase hex SHA-256 plan_hash returned by vigo_plan_cluster."`
+	IdempotencyKey string `json:"idempotency_key" jsonschema:"Unique idempotency key preventing duplicate mutations."`
+}
+
+// ScaleClusterArgs executes a Tier 2 plan-hash-bound cluster scale mutation.
+type ScaleClusterArgs struct {
+	CommonArgs
+	ClusterID      string `json:"cluster_id" jsonschema:"Target cluster identifier."`
+	Workers        int    `json:"workers" jsonschema:"Desired worker count."`
+	PlanHash       string `json:"plan_hash" jsonschema:"64-char lowercase hex SHA-256 plan_hash returned by vigo_plan_cluster."`
+	IdempotencyKey string `json:"idempotency_key" jsonschema:"Unique idempotency key preventing duplicate mutations."`
+}
+
+// ApproveActionArgs records a Tier 3 human-approved lifecycle action execution.
+type ApproveActionArgs struct {
+	CommonArgs
+	ResourceID     string `json:"resource_id" jsonschema:"Target resource identifier bound to the approval signature."`
+	Action         string `json:"action" jsonschema:"Approved Tier 3 action (destroy, failover, apply)."`
+	PlanHash       string `json:"plan_hash" jsonschema:"64-char lowercase hex SHA-256 plan_hash bound to the approval."`
+	IdempotencyKey string `json:"idempotency_key" jsonschema:"Unique idempotency key."`
+	ApprovalToken  string `json:"approval_token" jsonschema:"Single-use HMAC-signed human approval signature."`
+}
+
+// DestroyClusterArgs executes a Tier 3 approval-gated cluster destroy.
+type DestroyClusterArgs struct {
+	CommonArgs
+	ClusterID      string `json:"cluster_id" jsonschema:"Target cluster identifier."`
+	PlanHash       string `json:"plan_hash" jsonschema:"64-char lowercase hex SHA-256 plan_hash."`
+	IdempotencyKey string `json:"idempotency_key" jsonschema:"Unique idempotency key."`
+	ApprovalToken  string `json:"approval_token" jsonschema:"Single-use HMAC-signed human approval signature."`
+}
+
+// FailoverFederationArgs executes a Tier 3 approval-gated federation failover.
+type FailoverFederationArgs struct {
+	CommonArgs
+	FederationID   string `json:"federation_id" jsonschema:"Target federation identifier."`
+	TargetCluster  string `json:"target_cluster,omitempty" jsonschema:"Optional failover target cluster ID."`
+	Reason         string `json:"reason,omitempty" jsonschema:"Operator rationale for failover."`
+	IdempotencyKey string `json:"idempotency_key" jsonschema:"Unique idempotency key."`
+	ApprovalToken  string `json:"approval_token" jsonschema:"Single-use HMAC-signed human approval signature."`
+}
+
+func (g *Gateway) registerTools(srv *mcp.Server) {
+	g.registerReadTools(srv)
+	g.registerMutateTools(srv)
+}
+
+func (g *Gateway) registerReadTools(srv *mcp.Server) {
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "vigo_topology_get",
+		Description: "Tier 0 (vigo:read): Fetch tenant-scoped clusters, solutions, infrastructures, and applications from vigo-api.",
+	}, g.handleTopologyGet)
+
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "vigo_health_get",
+		Description: "Tier 0 (vigo:read): Fetch observability health and Prometheus targets from vigo-api.",
+	}, g.handleHealthGet)
+
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "vigo_drift_list",
+		Description: "Tier 0 (vigo:read): List GitOps sync-state and drift status for one or all tenant clusters.",
+	}, g.handleDriftList)
+
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "vigo_alerts_list",
+		Description: "Tier 0 (vigo:read): List normalized tenant-scoped Alertmanager alerts via vigo-api.",
+	}, g.handleAlertsList)
+
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "vigo_metrics_query",
+		Description: "Tier 0 (vigo:read): Execute a tenant-scoped PromQL query via vigo-api.",
+	}, g.handleMetricsQuery)
+
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "vigo_cost_cap_get",
+		Description: "Tier 0 (vigo:read): Inspect cluster metadata, design, and cost-cap policies.",
+	}, g.handleCostCapGet)
+
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "vigo_plan_cluster",
+		Description: "Tier 1 (vigo:plan): Run a dry-run lifecycle plan and return its SHA-256 plan_hash.",
+	}, g.handlePlanCluster)
+}
+
+func (g *Gateway) registerMutateTools(srv *mcp.Server) {
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "vigo_apply_cluster",
+		Description: "Tier 2 (vigo:operate): Apply a cluster lifecycle change bound to a verified plan_hash and idempotency_key.",
+	}, g.handleApplyCluster)
+
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "vigo_scale_cluster",
+		Description: "Tier 2 (vigo:operate): Scale cluster workers bound to a verified plan_hash and idempotency_key.",
+	}, g.handleScaleCluster)
+
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "vigo_approve_action",
+		Description: "Tier 3 (vigo:admin): Execute a human-approved action carrying a single-use approval_token and plan_hash.",
+	}, g.handleApproveAction)
+
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "vigo_destroy_cluster",
+		Description: "Tier 3 (vigo:admin): Destroy a cluster (requires approval_token, plan_hash, and idempotency_key).",
+	}, g.handleDestroyCluster)
+
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "vigo_failover_federation",
+		Description: "Tier 3 (vigo:admin): Trigger federation failover (requires approval_token and idempotency_key).",
+	}, g.handleFailoverFederation)
+}
+
+func (g *Gateway) handleTopologyGet(ctx context.Context, _ *mcp.CallToolRequest, args CommonArgs) (*mcp.CallToolResult, any, error) {
+	spec := callSpec{Tool: "vigo_topology_get", Tier: tierRead, RequiredScope: auth.ScopeRead, TenantOverride: args.TenantID, StoryID: args.StoryID, JobID: args.JobID}
+	return g.executeTool(ctx, spec, g.Client.GetTopology)
+}
+
+func (g *Gateway) handleHealthGet(ctx context.Context, _ *mcp.CallToolRequest, args CommonArgs) (*mcp.CallToolResult, any, error) {
+	spec := callSpec{Tool: "vigo_health_get", Tier: tierRead, RequiredScope: auth.ScopeRead, TenantOverride: args.TenantID, StoryID: args.StoryID, JobID: args.JobID}
+	return g.executeTool(ctx, spec, g.Client.GetHealth)
+}
+
+func (g *Gateway) handleDriftList(ctx context.Context, _ *mcp.CallToolRequest, args DriftArgs) (*mcp.CallToolResult, any, error) {
+	spec := callSpec{Tool: "vigo_drift_list", Tier: tierRead, RequiredScope: auth.ScopeRead, TenantOverride: args.TenantID, ResourceID: args.ClusterID, StoryID: args.StoryID, JobID: args.JobID}
+	return g.executeTool(ctx, spec, func(c context.Context, meta client.CallMeta) (client.Response, error) {
+		if strings.TrimSpace(args.ClusterID) != "" {
+			if err := client.ValidateResourceID(args.ClusterID); err != nil {
+				return client.Response{StatusCode: http.StatusBadRequest}, err
+			}
+		}
+		return g.Client.GetDrift(c, args.ClusterID, meta)
+	})
+}
+
+func (g *Gateway) handleAlertsList(ctx context.Context, _ *mcp.CallToolRequest, args CommonArgs) (*mcp.CallToolResult, any, error) {
+	spec := callSpec{Tool: "vigo_alerts_list", Tier: tierRead, RequiredScope: auth.ScopeRead, TenantOverride: args.TenantID, StoryID: args.StoryID, JobID: args.JobID}
+	return g.executeTool(ctx, spec, g.Client.ListAlerts)
+}
+
+func (g *Gateway) handleMetricsQuery(ctx context.Context, _ *mcp.CallToolRequest, args MetricsQueryArgs) (*mcp.CallToolResult, any, error) {
+	spec := callSpec{Tool: "vigo_metrics_query", Tier: tierRead, RequiredScope: auth.ScopeRead, TenantOverride: args.TenantID, StoryID: args.StoryID, JobID: args.JobID}
+	return g.executeTool(ctx, spec, func(c context.Context, meta client.CallMeta) (client.Response, error) {
+		if strings.TrimSpace(args.Query) == "" {
+			return client.Response{StatusCode: http.StatusBadRequest}, errors.New(errMissingQuery)
+		}
+		return g.Client.QueryMetrics(c, args.Query, meta)
+	})
+}
+
+func (g *Gateway) handleCostCapGet(ctx context.Context, _ *mcp.CallToolRequest, args ClusterRefArgs) (*mcp.CallToolResult, any, error) {
+	spec := callSpec{Tool: "vigo_cost_cap_get", Tier: tierRead, RequiredScope: auth.ScopeRead, TenantOverride: args.TenantID, ResourceID: args.ClusterID, StoryID: args.StoryID, JobID: args.JobID}
+	return g.executeTool(ctx, spec, func(c context.Context, meta client.CallMeta) (client.Response, error) {
+		if strings.TrimSpace(args.ClusterID) == "" {
+			return client.Response{StatusCode: http.StatusBadRequest}, errors.New(errMissingClusterID)
+		}
+		if err := client.ValidateResourceID(args.ClusterID); err != nil {
+			return client.Response{StatusCode: http.StatusBadRequest}, err
+		}
+		return g.Client.GetCostCap(c, args.ClusterID, meta)
+	})
+}
+
+func (g *Gateway) handlePlanCluster(ctx context.Context, _ *mcp.CallToolRequest, args PlanClusterArgs) (*mcp.CallToolResult, any, error) {
+	spec := callSpec{Tool: "vigo_plan_cluster", Tier: tierPlan, RequiredScope: auth.ScopePlan, TenantOverride: args.TenantID, ResourceID: args.ClusterID, StoryID: args.StoryID, JobID: args.JobID}
+	return g.executeTool(ctx, spec, func(c context.Context, meta client.CallMeta) (client.Response, error) {
+		if strings.TrimSpace(args.ClusterID) == "" {
+			return client.Response{StatusCode: http.StatusBadRequest}, errors.New(errMissingClusterID)
+		}
+		if err := client.ValidateResourceID(args.ClusterID); err != nil {
+			return client.Response{StatusCode: http.StatusBadRequest}, err
+		}
+		if strings.TrimSpace(args.Action) == "" {
+			return client.Response{StatusCode: http.StatusBadRequest}, errors.New(errMissingAction)
+		}
+		// Merge caller-supplied extra params first so canonical fields cannot be polluted.
+		payload := make(map[string]any, len(args.Params)+5)
+		for k, v := range args.Params {
+			payload[k] = v
+		}
+		payload[fieldClusterID] = strings.TrimSpace(args.ClusterID)
+		payload[fieldAction] = strings.TrimSpace(args.Action)
+		payload["dry_run"] = true
+		if args.Layer != "" {
+			payload[fieldLayer] = strings.TrimSpace(args.Layer)
+		}
+		if args.Workers > 0 {
+			payload["workers"] = args.Workers
+		}
+		return g.Client.PlanCluster(c, payload, meta)
+	})
+}
+
+func (g *Gateway) handleApplyCluster(ctx context.Context, _ *mcp.CallToolRequest, args ApplyClusterArgs) (*mcp.CallToolResult, any, error) {
+	spec := callSpec{
+		Tool:           "vigo_apply_cluster",
+		Tier:           tierOperate,
+		RequiredScope:  auth.ScopeOperate,
+		TenantOverride: args.TenantID,
+		ResourceID:     args.ClusterID,
+		PlanHash:       args.PlanHash,
+		IdempotencyKey: args.IdempotencyKey,
+		StoryID:        args.StoryID,
+		JobID:          args.JobID,
+		RequirePlan:    true,
+		RequireIdem:    true,
+	}
+	return g.executeTool(ctx, spec, func(c context.Context, meta client.CallMeta) (client.Response, error) {
+		if strings.TrimSpace(args.ClusterID) == "" {
+			return client.Response{StatusCode: http.StatusBadRequest}, errors.New(errMissingClusterID)
+		}
+		if err := client.ValidateResourceID(args.ClusterID); err != nil {
+			return client.Response{StatusCode: http.StatusBadRequest}, err
+		}
+		payload := map[string]any{
+			fieldClusterID:      strings.TrimSpace(args.ClusterID),
+			fieldAction:         "apply",
+			fieldPlanHash:       strings.TrimSpace(args.PlanHash),
+			fieldIdempotencyKey: strings.TrimSpace(args.IdempotencyKey),
+		}
+		if args.Layer != "" {
+			payload[fieldLayer] = strings.TrimSpace(args.Layer)
+		}
+		return g.Client.RunClusterAction(c, payload, meta)
+	})
+}
+
+func (g *Gateway) handleScaleCluster(ctx context.Context, _ *mcp.CallToolRequest, args ScaleClusterArgs) (*mcp.CallToolResult, any, error) {
+	spec := callSpec{
+		Tool:           "vigo_scale_cluster",
+		Tier:           tierOperate,
+		RequiredScope:  auth.ScopeOperate,
+		TenantOverride: args.TenantID,
+		ResourceID:     args.ClusterID,
+		PlanHash:       args.PlanHash,
+		IdempotencyKey: args.IdempotencyKey,
+		StoryID:        args.StoryID,
+		JobID:          args.JobID,
+		RequirePlan:    true,
+		RequireIdem:    true,
+	}
+	return g.executeTool(ctx, spec, func(c context.Context, meta client.CallMeta) (client.Response, error) {
+		if strings.TrimSpace(args.ClusterID) == "" {
+			return client.Response{StatusCode: http.StatusBadRequest}, errors.New(errMissingClusterID)
+		}
+		if err := client.ValidateResourceID(args.ClusterID); err != nil {
+			return client.Response{StatusCode: http.StatusBadRequest}, err
+		}
+		if args.Workers <= 0 {
+			return client.Response{StatusCode: http.StatusBadRequest}, errors.New("workers must be > 0")
+		}
+		payload := map[string]any{
+			fieldClusterID:      strings.TrimSpace(args.ClusterID),
+			fieldAction:         "scale",
+			"workers":           args.Workers,
+			fieldPlanHash:       strings.TrimSpace(args.PlanHash),
+			fieldIdempotencyKey: strings.TrimSpace(args.IdempotencyKey),
+		}
+		return g.Client.RunClusterAction(c, payload, meta)
+	})
+}
+
+func (g *Gateway) handleApproveAction(ctx context.Context, _ *mcp.CallToolRequest, args ApproveActionArgs) (*mcp.CallToolResult, any, error) {
+	spec := callSpec{
+		Tool:           "vigo_approve_action",
+		Tier:           tierAdmin,
+		RequiredScope:  auth.ScopeAdmin,
+		TenantOverride: args.TenantID,
+		ResourceID:     args.ResourceID,
+		PlanHash:       args.PlanHash,
+		IdempotencyKey: args.IdempotencyKey,
+		ApprovalValue:  args.ApprovalToken,
+		StoryID:        args.StoryID,
+		JobID:          args.JobID,
+		RequirePlan:    true,
+		RequireIdem:    true,
+		RequireApprove: true,
+	}
+	return g.executeTool(ctx, spec, func(c context.Context, meta client.CallMeta) (client.Response, error) {
+		if strings.TrimSpace(args.ResourceID) == "" {
+			return client.Response{StatusCode: http.StatusBadRequest}, errors.New("resource_id is required")
+		}
+		if err := client.ValidateResourceID(args.ResourceID); err != nil {
+			return client.Response{StatusCode: http.StatusBadRequest}, err
+		}
+		if strings.TrimSpace(args.Action) == "" {
+			return client.Response{StatusCode: http.StatusBadRequest}, errors.New(errMissingAction)
+		}
+		payload := map[string]any{
+			fieldClusterID:      strings.TrimSpace(args.ResourceID),
+			fieldAction:         strings.TrimSpace(args.Action),
+			fieldPlanHash:       strings.TrimSpace(args.PlanHash),
+			fieldIdempotencyKey: strings.TrimSpace(args.IdempotencyKey),
+			"approved":          true,
+		}
+		return g.Client.RunClusterAction(c, payload, meta)
+	})
+}
+
+func (g *Gateway) handleDestroyCluster(ctx context.Context, _ *mcp.CallToolRequest, args DestroyClusterArgs) (*mcp.CallToolResult, any, error) {
+	spec := callSpec{
+		Tool:           "vigo_destroy_cluster",
+		Tier:           tierAdmin,
+		RequiredScope:  auth.ScopeAdmin,
+		TenantOverride: args.TenantID,
+		ResourceID:     args.ClusterID,
+		PlanHash:       args.PlanHash,
+		IdempotencyKey: args.IdempotencyKey,
+		ApprovalValue:  args.ApprovalToken,
+		StoryID:        args.StoryID,
+		JobID:          args.JobID,
+		RequirePlan:    true,
+		RequireIdem:    true,
+		RequireApprove: true,
+	}
+	return g.executeTool(ctx, spec, func(c context.Context, meta client.CallMeta) (client.Response, error) {
+		if strings.TrimSpace(args.ClusterID) == "" {
+			return client.Response{StatusCode: http.StatusBadRequest}, errors.New(errMissingClusterID)
+		}
+		if err := client.ValidateResourceID(args.ClusterID); err != nil {
+			return client.Response{StatusCode: http.StatusBadRequest}, err
+		}
+		return g.Client.DestroyCluster(c, args.ClusterID, meta)
+	})
+}
+
+func (g *Gateway) handleFailoverFederation(ctx context.Context, _ *mcp.CallToolRequest, args FailoverFederationArgs) (*mcp.CallToolResult, any, error) {
+	spec := callSpec{
+		Tool:           "vigo_failover_federation",
+		Tier:           tierAdmin,
+		RequiredScope:  auth.ScopeAdmin,
+		TenantOverride: args.TenantID,
+		ResourceID:     args.FederationID,
+		IdempotencyKey: args.IdempotencyKey,
+		ApprovalValue:  args.ApprovalToken,
+		StoryID:        args.StoryID,
+		JobID:          args.JobID,
+		RequireIdem:    true,
+		RequireApprove: true,
+	}
+	return g.executeTool(ctx, spec, func(c context.Context, meta client.CallMeta) (client.Response, error) {
+		if strings.TrimSpace(args.FederationID) == "" {
+			return client.Response{StatusCode: http.StatusBadRequest}, errors.New(errMissingFedID)
+		}
+		if err := client.ValidateResourceID(args.FederationID); err != nil {
+			return client.Response{StatusCode: http.StatusBadRequest}, err
+		}
+		payload := map[string]any{
+			fieldIdempotencyKey: strings.TrimSpace(args.IdempotencyKey),
+		}
+		if args.TargetCluster != "" {
+			payload["target_cluster"] = strings.TrimSpace(args.TargetCluster)
+		}
+		if args.Reason != "" {
+			payload["reason"] = strings.TrimSpace(args.Reason)
+		}
+		return g.Client.FailoverFederation(c, args.FederationID, payload, meta)
+	})
+}

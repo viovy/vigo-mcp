@@ -4,3 +4,7 @@ coverage.out
 *.log
 .env
 .env.*
+tmp/
+.scannerwork/
+.autopilot/
+.iazio/
