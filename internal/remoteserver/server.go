@@ -82,11 +82,12 @@ func handleReadyz(w http.ResponseWriter, _ *http.Request) {
 }
 
 func handleMetrics(w http.ResponseWriter, gw *mcpserver.Gateway) {
-	var calls, denials, clamped int64
+	var calls, denials, clamped, auditErrors int64
 	if gw != nil && gw.Metrics != nil {
 		calls = gw.Metrics.ToolCallsTotal.Load()
 		denials = gw.Metrics.ToolDenialsTotal.Load()
 		clamped = gw.Metrics.ClampedTotal.Load()
+		auditErrors = gw.Metrics.AuditErrorsTotal.Load()
 	}
 	w.Header().Set(headerContentType, contentTypePromText)
 	_, _ = fmt.Fprintf(w,
@@ -98,8 +99,11 @@ func handleMetrics(w http.ResponseWriter, gw *mcpserver.Gateway) {
 			"vigo_mcp_tool_denials_total %d\n"+
 			"# HELP vigo_mcp_responses_clamped_total Total clamped oversized MCP responses.\n"+
 			"# TYPE vigo_mcp_responses_clamped_total counter\n"+
-			"vigo_mcp_responses_clamped_total %d\n",
-		calls, denials, clamped,
+			"vigo_mcp_responses_clamped_total %d\n"+
+			"# HELP vigo_mcp_audit_errors_total Total failed audit log writes.\n"+
+			"# TYPE vigo_mcp_audit_errors_total counter\n"+
+			"vigo_mcp_audit_errors_total %d\n",
+		calls, denials, clamped, auditErrors,
 	)
 }
 

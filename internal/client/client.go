@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 const (
 	defaultTimeout    = 15 * time.Second
 	maxResponseBytes  = 4 << 20
+	maxErrorBodyBytes = 4096
 	contentTypeJSON   = "application/json"
 	headerContentType = "Content-Type"
 	headerAuth        = "Authorization"
@@ -32,6 +34,30 @@ const (
 	pathLifecycleRun  = "/api/v1/lifecycle/run"
 	pathFederations   = "/api/v1/federations"
 )
+
+var validResourceIDPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$`)
+
+// ValidateResourceID enforces strict path-segment safety for ViGo resource identifiers,
+// rejecting RFC 3986 dot-segments (".", ".."), slashes, and unexpected characters.
+func ValidateResourceID(id string) error {
+	trimmed := strings.TrimSpace(id)
+	if trimmed == "" || strings.Contains(trimmed, "..") || !validResourceIDPattern.MatchString(trimmed) {
+		return fmt.Errorf("invalid resource identifier %q", trimmed)
+	}
+	return nil
+}
+
+// TruncateText clamps s to maxBytes without exceeding the limit, appending a truncation marker.
+func TruncateText(s string, maxBytes int) string {
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s
+	}
+	const marker = "...[truncated]"
+	if maxBytes <= len(marker) {
+		return s[:maxBytes]
+	}
+	return s[:maxBytes-len(marker)] + marker
+}
 
 // VigoStatusError wraps a non-2xx HTTP status returned by vigo-api.
 // Named distinctly to preserve ADR-0222 decoupling from iazio-core.
@@ -109,7 +135,7 @@ func (c *Client) do(ctx context.Context, method, path string, body any, meta Cal
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return Response{StatusCode: resp.StatusCode, Body: raw}, &VigoStatusError{
 			StatusCode: resp.StatusCode,
-			Body:       strings.TrimSpace(string(raw)),
+			Body:       TruncateText(strings.TrimSpace(string(raw)), maxErrorBodyBytes),
 		}
 	}
 	return Response{StatusCode: resp.StatusCode, Body: raw}, nil
@@ -188,6 +214,9 @@ func (c *Client) GetHealth(ctx context.Context, meta CallMeta) (Response, error)
 // GetDrift returns GitOps sync-state for one cluster or all tenant clusters.
 func (c *Client) GetDrift(ctx context.Context, clusterID string, meta CallMeta) (Response, error) {
 	if id := strings.TrimSpace(clusterID); id != "" {
+		if err := ValidateResourceID(id); err != nil {
+			return Response{StatusCode: http.StatusBadRequest}, err
+		}
 		return c.do(ctx, http.MethodGet, fmt.Sprintf("%s/%s/sync-state", pathClusters, url.PathEscape(id)), nil, meta)
 	}
 	clustersRes, err := c.do(ctx, http.MethodGet, pathClusters, nil, meta)
@@ -202,10 +231,14 @@ func (c *Client) GetDrift(ctx context.Context, clusterID string, meta CallMeta) 
 	}
 	items := make([]json.RawMessage, 0, len(clusters))
 	for _, cl := range clusters {
-		if strings.TrimSpace(cl.ID) == "" {
+		cid := strings.TrimSpace(cl.ID)
+		if cid == "" {
 			continue
 		}
-		res, err := c.do(ctx, http.MethodGet, fmt.Sprintf("%s/%s/sync-state", pathClusters, url.PathEscape(cl.ID)), nil, meta)
+		if err := ValidateResourceID(cid); err != nil {
+			return Response{StatusCode: http.StatusBadGateway}, err
+		}
+		res, err := c.do(ctx, http.MethodGet, fmt.Sprintf("%s/%s/sync-state", pathClusters, url.PathEscape(cid)), nil, meta)
 		if err != nil {
 			return res, err
 		}
@@ -232,7 +265,11 @@ func (c *Client) QueryMetrics(ctx context.Context, promQL string, meta CallMeta)
 
 // GetCostCap retrieves cluster metadata and design policy/cost caps.
 func (c *Client) GetCostCap(ctx context.Context, clusterID string, meta CallMeta) (Response, error) {
-	id := url.PathEscape(strings.TrimSpace(clusterID))
+	trimmed := strings.TrimSpace(clusterID)
+	if err := ValidateResourceID(trimmed); err != nil {
+		return Response{StatusCode: http.StatusBadRequest}, err
+	}
+	id := url.PathEscape(trimmed)
 	clusterRes, err := c.do(ctx, http.MethodGet, pathClusters+"/"+id, nil, meta)
 	if err != nil {
 		return clusterRes, err
@@ -263,10 +300,18 @@ func (c *Client) RunClusterAction(ctx context.Context, payload map[string]any, m
 
 // DestroyCluster invokes Tier-3 approval-gated cluster deletion.
 func (c *Client) DestroyCluster(ctx context.Context, clusterID string, meta CallMeta) (Response, error) {
-	return c.do(ctx, http.MethodDelete, pathClusters+"/"+url.PathEscape(strings.TrimSpace(clusterID)), nil, meta)
+	trimmed := strings.TrimSpace(clusterID)
+	if err := ValidateResourceID(trimmed); err != nil {
+		return Response{StatusCode: http.StatusBadRequest}, err
+	}
+	return c.do(ctx, http.MethodDelete, pathClusters+"/"+url.PathEscape(trimmed), nil, meta)
 }
 
 // FailoverFederation invokes Tier-3 approval-gated federation failover.
 func (c *Client) FailoverFederation(ctx context.Context, federationID string, payload map[string]any, meta CallMeta) (Response, error) {
-	return c.do(ctx, http.MethodPost, pathFederations+"/"+url.PathEscape(strings.TrimSpace(federationID))+"/failover", payload, meta)
+	trimmed := strings.TrimSpace(federationID)
+	if err := ValidateResourceID(trimmed); err != nil {
+		return Response{StatusCode: http.StatusBadRequest}, err
+	}
+	return c.do(ctx, http.MethodPost, pathFederations+"/"+url.PathEscape(trimmed)+"/failover", payload, meta)
 }

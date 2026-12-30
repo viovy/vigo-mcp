@@ -30,6 +30,7 @@ func TestHandlerProbesMetadataMetricsAndAuth(t *testing.T) {
 	gw.Metrics.ToolCallsTotal.Store(5)
 	gw.Metrics.ToolDenialsTotal.Store(2)
 	gw.Metrics.ClampedTotal.Store(1)
+	gw.Metrics.AuditErrorsTotal.Store(3)
 
 	h := NewHandler(Config{
 		BasePath:         "/vigo-mcp",
@@ -58,7 +59,9 @@ func TestHandlerProbesMetadataMetricsAndAuth(t *testing.T) {
 
 	mRec := httptest.NewRecorder()
 	h.ServeHTTP(mRec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
-	if mRec.Code != http.StatusOK || !strings.Contains(mRec.Body.String(), "vigo_mcp_tool_calls_total 5") {
+	if mRec.Code != http.StatusOK ||
+		!strings.Contains(mRec.Body.String(), "vigo_mcp_tool_calls_total 5") ||
+		!strings.Contains(mRec.Body.String(), "vigo_mcp_audit_errors_total 3") {
 		t.Fatalf("unexpected metrics response: %d %s", mRec.Code, mRec.Body.String())
 	}
 

@@ -183,6 +183,11 @@ func (g *Gateway) handleHealthGet(ctx context.Context, _ *mcp.CallToolRequest, a
 func (g *Gateway) handleDriftList(ctx context.Context, _ *mcp.CallToolRequest, args DriftArgs) (*mcp.CallToolResult, any, error) {
 	spec := callSpec{Tool: "vigo_drift_list", Tier: tierRead, RequiredScope: auth.ScopeRead, TenantOverride: args.TenantID, ResourceID: args.ClusterID, StoryID: args.StoryID, JobID: args.JobID}
 	return g.executeTool(ctx, spec, func(c context.Context, meta client.CallMeta) (client.Response, error) {
+		if strings.TrimSpace(args.ClusterID) != "" {
+			if err := client.ValidateResourceID(args.ClusterID); err != nil {
+				return client.Response{StatusCode: http.StatusBadRequest}, err
+			}
+		}
 		return g.Client.GetDrift(c, args.ClusterID, meta)
 	})
 }
@@ -208,6 +213,9 @@ func (g *Gateway) handleCostCapGet(ctx context.Context, _ *mcp.CallToolRequest, 
 		if strings.TrimSpace(args.ClusterID) == "" {
 			return client.Response{StatusCode: http.StatusBadRequest}, errors.New(errMissingClusterID)
 		}
+		if err := client.ValidateResourceID(args.ClusterID); err != nil {
+			return client.Response{StatusCode: http.StatusBadRequest}, err
+		}
 		return g.Client.GetCostCap(c, args.ClusterID, meta)
 	})
 }
@@ -218,22 +226,25 @@ func (g *Gateway) handlePlanCluster(ctx context.Context, _ *mcp.CallToolRequest,
 		if strings.TrimSpace(args.ClusterID) == "" {
 			return client.Response{StatusCode: http.StatusBadRequest}, errors.New(errMissingClusterID)
 		}
+		if err := client.ValidateResourceID(args.ClusterID); err != nil {
+			return client.Response{StatusCode: http.StatusBadRequest}, err
+		}
 		if strings.TrimSpace(args.Action) == "" {
 			return client.Response{StatusCode: http.StatusBadRequest}, errors.New(errMissingAction)
 		}
-		payload := map[string]any{
-			fieldClusterID: strings.TrimSpace(args.ClusterID),
-			fieldAction:    strings.TrimSpace(args.Action),
-			"dry_run":      true,
+		// Merge caller-supplied extra params first so canonical fields cannot be polluted.
+		payload := make(map[string]any, len(args.Params)+5)
+		for k, v := range args.Params {
+			payload[k] = v
 		}
+		payload[fieldClusterID] = strings.TrimSpace(args.ClusterID)
+		payload[fieldAction] = strings.TrimSpace(args.Action)
+		payload["dry_run"] = true
 		if args.Layer != "" {
 			payload[fieldLayer] = strings.TrimSpace(args.Layer)
 		}
 		if args.Workers > 0 {
 			payload["workers"] = args.Workers
-		}
-		for k, v := range args.Params {
-			payload[k] = v
 		}
 		return g.Client.PlanCluster(c, payload, meta)
 	})
@@ -256,6 +267,9 @@ func (g *Gateway) handleApplyCluster(ctx context.Context, _ *mcp.CallToolRequest
 	return g.executeTool(ctx, spec, func(c context.Context, meta client.CallMeta) (client.Response, error) {
 		if strings.TrimSpace(args.ClusterID) == "" {
 			return client.Response{StatusCode: http.StatusBadRequest}, errors.New(errMissingClusterID)
+		}
+		if err := client.ValidateResourceID(args.ClusterID); err != nil {
+			return client.Response{StatusCode: http.StatusBadRequest}, err
 		}
 		payload := map[string]any{
 			fieldClusterID:      strings.TrimSpace(args.ClusterID),
@@ -287,6 +301,9 @@ func (g *Gateway) handleScaleCluster(ctx context.Context, _ *mcp.CallToolRequest
 	return g.executeTool(ctx, spec, func(c context.Context, meta client.CallMeta) (client.Response, error) {
 		if strings.TrimSpace(args.ClusterID) == "" {
 			return client.Response{StatusCode: http.StatusBadRequest}, errors.New(errMissingClusterID)
+		}
+		if err := client.ValidateResourceID(args.ClusterID); err != nil {
+			return client.Response{StatusCode: http.StatusBadRequest}, err
 		}
 		if args.Workers <= 0 {
 			return client.Response{StatusCode: http.StatusBadRequest}, errors.New("workers must be > 0")
@@ -322,6 +339,9 @@ func (g *Gateway) handleApproveAction(ctx context.Context, _ *mcp.CallToolReques
 		if strings.TrimSpace(args.ResourceID) == "" {
 			return client.Response{StatusCode: http.StatusBadRequest}, errors.New("resource_id is required")
 		}
+		if err := client.ValidateResourceID(args.ResourceID); err != nil {
+			return client.Response{StatusCode: http.StatusBadRequest}, err
+		}
 		if strings.TrimSpace(args.Action) == "" {
 			return client.Response{StatusCode: http.StatusBadRequest}, errors.New(errMissingAction)
 		}
@@ -356,6 +376,9 @@ func (g *Gateway) handleDestroyCluster(ctx context.Context, _ *mcp.CallToolReque
 		if strings.TrimSpace(args.ClusterID) == "" {
 			return client.Response{StatusCode: http.StatusBadRequest}, errors.New(errMissingClusterID)
 		}
+		if err := client.ValidateResourceID(args.ClusterID); err != nil {
+			return client.Response{StatusCode: http.StatusBadRequest}, err
+		}
 		return g.Client.DestroyCluster(c, args.ClusterID, meta)
 	})
 }
@@ -377,6 +400,9 @@ func (g *Gateway) handleFailoverFederation(ctx context.Context, _ *mcp.CallToolR
 	return g.executeTool(ctx, spec, func(c context.Context, meta client.CallMeta) (client.Response, error) {
 		if strings.TrimSpace(args.FederationID) == "" {
 			return client.Response{StatusCode: http.StatusBadRequest}, errors.New(errMissingFedID)
+		}
+		if err := client.ValidateResourceID(args.FederationID); err != nil {
+			return client.Response{StatusCode: http.StatusBadRequest}, err
 		}
 		payload := map[string]any{
 			fieldIdempotencyKey: strings.TrimSpace(args.IdempotencyKey),

@@ -104,3 +104,46 @@ func TestClientEndpointsAndHeaders(t *testing.T) {
 		t.Fatalf("expected 404 VigoStatusError, got %v", err)
 	}
 }
+
+func TestValidateResourceIDAndErrorTruncation(t *testing.T) {
+	for _, valid := range []string{"c1", "prod-eu-1", "k8s_05.primary", strings.Repeat("a", 128)} {
+		if err := ValidateResourceID(valid); err != nil {
+			t.Fatalf("expected valid ID %q, got error: %v", valid, err)
+		}
+	}
+	for _, invalid := range []string{"", ".", "..", "a..b", "../admin", "a/b", "-bad", ".bad", strings.Repeat("a", 129)} {
+		if err := ValidateResourceID(invalid); err == nil {
+			t.Fatalf("expected invalid ID %q to be rejected", invalid)
+		}
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(strings.Repeat("x", maxErrorBodyBytes*4)))
+	}))
+	defer srv.Close()
+
+	c := New(srv.URL, srv.Client())
+	meta := CallMeta{Principal: auth.Principal{TenantID: "t-a", RawBearer: "tok-1"}}
+
+	if _, err := c.GetDrift(context.Background(), "..", meta); err == nil {
+		t.Fatal("expected dot-segment traversal error in GetDrift")
+	}
+	if _, err := c.GetCostCap(context.Background(), "..", meta); err == nil {
+		t.Fatal("expected dot-segment traversal error in GetCostCap")
+	}
+	if _, err := c.DestroyCluster(context.Background(), ".", meta); err == nil {
+		t.Fatal("expected dot-segment traversal error in DestroyCluster")
+	}
+	if _, err := c.FailoverFederation(context.Background(), "../clusters", nil, meta); err == nil {
+		t.Fatal("expected dot-segment traversal error in FailoverFederation")
+	}
+
+	var apiErr *VigoStatusError
+	if _, err := c.GetCostCap(context.Background(), "c1", meta); !errors.As(err, &apiErr) {
+		t.Fatalf("expected VigoStatusError, got %v", err)
+	}
+	if len(apiErr.Body) > maxErrorBodyBytes || !strings.HasSuffix(apiErr.Body, "...[truncated]") {
+		t.Fatalf("expected truncated error body <= %d bytes, got len=%d", maxErrorBodyBytes, len(apiErr.Body))
+	}
+}

@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/viovy/vigo-mcp/internal/audit"
 	"github.com/viovy/vigo-mcp/internal/auth"
 	"github.com/viovy/vigo-mcp/internal/client"
@@ -127,5 +129,119 @@ func TestAllToolHandlersAndValidation(t *testing.T) {
 	var rec audit.Record
 	if err := json.Unmarshal([]byte(lines[0]), &rec); err != nil || rec.StoryID != "STORY-VIGO-0894" {
 		t.Fatalf("unexpected first audit record: %+v err=%v", rec, err)
+	}
+}
+
+type failingWriter struct{}
+
+func (failingWriter) Write([]byte) (int, error) {
+	return 0, errors.New("disk full")
+}
+
+func TestPlanParameterPollutionTraversalAuditFailClosedAndErrorClamp(t *testing.T) {
+	planHash := strings.Repeat("c", 64)
+	var capturedPlan map[string]any
+	apiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/lifecycle/plan":
+			_ = json.NewDecoder(r.Body).Decode(&capturedPlan)
+			_, _ = w.Write([]byte(`{"plan_hash":"` + planHash + `"}`))
+		case "/api/v1/lifecycle/run":
+			_, _ = w.Write([]byte(`{"job_id":"job-10"}`))
+		case "/api/v1/clusters/boom/design":
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = w.Write([]byte(strings.Repeat("E", 8192)))
+		case "/api/v1/clusters/boom":
+			_, _ = w.Write([]byte(`{"id":"boom"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer apiSrv.Close()
+
+	var auditBuf bytes.Buffer
+	gw := &Gateway{
+		Client:           client.New(apiSrv.URL, apiSrv.Client()),
+		Audit:            audit.NewLogger(&auditBuf),
+		MaxResponseBytes: 512,
+		Metrics:          &Metrics{},
+	}
+	_ = gw.NewServer()
+
+	adminCtx := auth.WithPrincipal(context.Background(), auth.Principal{
+		Subject:  "admin",
+		ClientID: "vigo-mcp-m2m",
+		TenantID: "tenant-a",
+		Scopes:   map[string]bool{auth.ScopeRead: true, auth.ScopePlan: true, auth.ScopeOperate: true, auth.ScopeAdmin: true},
+	})
+
+	// F1: caller params must not overwrite canonical cluster_id, action, dry_run, layer, or workers.
+	res, _, _ := gw.handlePlanCluster(adminCtx, nil, PlanClusterArgs{
+		ClusterID: "c1",
+		Action:    "scale",
+		Layer:     "cluster",
+		Workers:   4,
+		Params: map[string]any{
+			"cluster_id": "prod-1",
+			"action":     "destroy",
+			"dry_run":    false,
+			"layer":      "evil",
+			"workers":    999,
+			"extra":      "kept",
+		},
+	})
+	if res.IsError {
+		t.Fatalf("plan returned unexpected error: %+v", res)
+	}
+	if capturedPlan["cluster_id"] != "c1" || capturedPlan["action"] != "scale" || capturedPlan["dry_run"] != true || capturedPlan["layer"] != "cluster" || capturedPlan["workers"] != float64(4) || capturedPlan["extra"] != "kept" {
+		t.Fatalf("parameter pollution detected in plan payload: %#v", capturedPlan)
+	}
+
+	// F2: dot-segments rejected before calling vigo-api.
+	if r, _, _ := gw.handleDriftList(adminCtx, nil, DriftArgs{ClusterID: ".."}); !r.IsError {
+		t.Fatal("expected traversal rejection in handleDriftList")
+	}
+	if r, _, _ := gw.handleCostCapGet(adminCtx, nil, ClusterRefArgs{ClusterID: "."}); !r.IsError {
+		t.Fatal("expected traversal rejection in handleCostCapGet")
+	}
+	if r, _, _ := gw.handleDestroyCluster(adminCtx, nil, DestroyClusterArgs{ClusterID: "..", PlanHash: planHash, IdempotencyKey: "k1", ApprovalToken: "sig"}); !r.IsError {
+		t.Fatal("expected traversal rejection in handleDestroyCluster")
+	}
+	if r, _, _ := gw.handleFailoverFederation(adminCtx, nil, FailoverFederationArgs{FederationID: "../x", IdempotencyKey: "k2", ApprovalToken: "sig"}); !r.IsError {
+		t.Fatal("expected traversal rejection in handleFailoverFederation")
+	}
+
+	// F4: oversized upstream errors are clamped to MaxResponseBytes.
+	errRes, _, _ := gw.handleCostCapGet(adminCtx, nil, ClusterRefArgs{ClusterID: "boom"})
+	if !errRes.IsError {
+		t.Fatal("expected upstream error result")
+	}
+	if len(errRes.Content) != 1 {
+		t.Fatalf("expected 1 content item, got %d", len(errRes.Content))
+	}
+	txt := errRes.Content[0].(*mcp.TextContent)
+	if len(txt.Text) > gw.MaxResponseBytes {
+		t.Fatalf("expected clamped error payload <= %d bytes, got %d", gw.MaxResponseBytes, len(txt.Text))
+	}
+
+	// F3: audit write failure increments AuditErrorsTotal and fails closed on mutating ops.
+	gwFail := &Gateway{
+		Client:           client.New(apiSrv.URL, apiSrv.Client()),
+		Audit:            audit.NewLogger(failingWriter{}),
+		MaxResponseBytes: 4096,
+		Metrics:          &Metrics{},
+	}
+	_ = gwFail.NewServer()
+	mutRes, _, _ := gwFail.handleApplyCluster(adminCtx, nil, ApplyClusterArgs{
+		ClusterID:      "c1",
+		PlanHash:       planHash,
+		IdempotencyKey: "k-fail",
+	})
+	if !mutRes.IsError {
+		t.Fatal("expected fail-closed error when audit log write fails on mutating operation")
+	}
+	if gwFail.Metrics.AuditErrorsTotal.Load() != 1 {
+		t.Fatalf("expected AuditErrorsTotal=1, got %d", gwFail.Metrics.AuditErrorsTotal.Load())
 	}
 }

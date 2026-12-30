@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"regexp"
 	"strings"
 	"sync/atomic"
@@ -33,6 +34,9 @@ const (
 	errMissingFedID     = "federation_id is required"
 	errMissingQuery     = "query is required"
 	errMissingAction    = "action is required"
+	fieldError          = "error"
+	fieldTool           = "tool"
+	maxAuditErrorBytes  = 4096
 )
 
 var hex64Pattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -42,6 +46,7 @@ type Metrics struct {
 	ToolCallsTotal   atomic.Int64
 	ToolDenialsTotal atomic.Int64
 	ClampedTotal     atomic.Int64
+	AuditErrorsTotal atomic.Int64
 }
 
 // Gateway bundles dependencies shared by Streamable HTTP and stdio MCP servers.
@@ -171,9 +176,29 @@ func (g *Gateway) executeTool(
 	return g.recordAllow(spec, p, am, res), nil, nil
 }
 
+func (g *Gateway) writeAudit(rec audit.Record) error {
+	err := g.Audit.Log(rec)
+	if err == nil {
+		return nil
+	}
+	g.Metrics.AuditErrorsTotal.Add(1)
+	entry, _ := json.Marshal(map[string]any{
+		"level":    fieldError,
+		"msg":      "audit log persistence failed",
+		fieldTool:  rec.Tool,
+		"tier":     rec.Tier,
+		"decision": rec.Decision,
+		"tenant":   rec.TenantID,
+		fieldError: err.Error(),
+	})
+	_, _ = fmt.Fprintf(os.Stderr, "%s\n", entry)
+	return err
+}
+
 func (g *Gateway) recordDeny(spec callSpec, p auth.Principal, am callAuditMeta, status int, err error) *mcp.CallToolResult {
 	g.Metrics.ToolDenialsTotal.Add(1)
-	_ = g.Audit.Log(audit.Record{
+	errMsg := client.TruncateText(err.Error(), maxAuditErrorBytes)
+	_ = g.writeAudit(audit.Record{
 		CallerID:       firstNonEmpty(p.ClientID, p.Subject),
 		TenantID:       p.TenantID,
 		Tool:           spec.Tool,
@@ -187,16 +212,20 @@ func (g *Gateway) recordDeny(spec callSpec, p auth.Principal, am callAuditMeta, 
 		Decision:       audit.DecisionDeny,
 		HTTPStatus:     status,
 		DurationMS:     time.Since(am.start).Milliseconds(),
-		Error:          err.Error(),
+		Error:          errMsg,
 	})
 	payload, _ := json.Marshal(map[string]any{
-		"error":       err.Error(),
+		fieldError:    errMsg,
 		"http_status": status,
-		"tool":        spec.Tool,
+		fieldTool:     spec.Tool,
 	})
+	clamped := clamp.ClampJSON(payload, g.MaxResponseBytes)
+	if clamped.Truncated {
+		g.Metrics.ClampedTotal.Add(1)
+	}
 	return &mcp.CallToolResult{
 		IsError: true,
-		Content: []mcp.Content{&mcp.TextContent{Text: string(payload)}},
+		Content: []mcp.Content{&mcp.TextContent{Text: string(clamped.Body)}},
 	}
 }
 
@@ -205,7 +234,7 @@ func (g *Gateway) recordAllow(spec callSpec, p auth.Principal, am callAuditMeta,
 	if clamped.Truncated {
 		g.Metrics.ClampedTotal.Add(1)
 	}
-	_ = g.Audit.Log(audit.Record{
+	auditErr := g.writeAudit(audit.Record{
 		CallerID:       firstNonEmpty(p.ClientID, p.Subject),
 		TenantID:       p.TenantID,
 		Tool:           spec.Tool,
@@ -224,6 +253,18 @@ func (g *Gateway) recordAllow(spec callSpec, p auth.Principal, am callAuditMeta,
 		ClampedBytes:   clamped.OmittedBytes,
 		Truncated:      clamped.Truncated,
 	})
+	if auditErr != nil && spec.Tier >= tierOperate {
+		g.Metrics.ToolDenialsTotal.Add(1)
+		payload, _ := json.Marshal(map[string]any{
+			fieldError:    "audit persistence failed on mutating operation (fail-closed)",
+			"http_status": http.StatusInternalServerError,
+			fieldTool:     spec.Tool,
+		})
+		return &mcp.CallToolResult{
+			IsError: true,
+			Content: []mcp.Content{&mcp.TextContent{Text: string(payload)}},
+		}
+	}
 	return &mcp.CallToolResult{
 		Content: []mcp.Content{&mcp.TextContent{Text: string(clamped.Body)}},
 	}
