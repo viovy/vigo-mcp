@@ -42,7 +42,14 @@ func newFixture(t *testing.T) *mockFixture {
 				_, _ = w.Write([]byte(`{"status":"success","data":{"blob":"` + strings.Repeat("m", 5000) + `"}}`))
 				return
 			}
-			_, _ = w.Write([]byte(`{"status":"success","data":{"result":[{"metric":{"tenant":"` + r.URL.Query().Get("tenant") + `"},"value":[1,"42"]}]}}`))
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"status": "success",
+				"data": map[string]any{
+					"result": []map[string]any{
+						{"metric": map[string]string{"tenant": r.URL.Query().Get("tenant")}, "value": []any{1, "42"}},
+					},
+				},
+			})
 		case "/api/v1/targets":
 			_, _ = w.Write([]byte(`{"status":"success","data":{"activeTargets":[{"labels":{"tenant":"tenant-a"}}]}}`))
 		case "/-/healthy":
@@ -108,16 +115,13 @@ func newFixture(t *testing.T) *mockFixture {
 	}))
 	t.Cleanup(hydra.Close)
 
-	proxyGet := func(w http.ResponseWriter, rawURL string) {
-		resp, err := http.Get(rawURL)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadGateway)
-			return
-		}
-		defer func() { _ = resp.Body.Close() }()
+	proxyHandler := func(w http.ResponseWriter, target *httptest.Server, rawPath string) {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, rawPath, nil)
+		target.Config.Handler.ServeHTTP(rec, req)
 		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(resp.StatusCode)
-		_, _ = io.Copy(w, resp.Body)
+		w.WriteHeader(rec.Code)
+		_, _ = io.Copy(w, rec.Body)
 	}
 
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -135,11 +139,11 @@ func newFixture(t *testing.T) *mockFixture {
 		case r.URL.Path == "/api/v1/observability/health":
 			_, _ = w.Write([]byte(`{"prometheus":"up","alertmanager":"up"}`))
 		case r.URL.Path == "/api/v1/observability/targets":
-			proxyGet(w, prom.URL+"/api/v1/targets")
+			proxyHandler(w, prom, "/api/v1/targets")
 		case r.URL.Path == "/api/v1/observability/alerts":
-			proxyGet(w, am.URL+"/api/v2/alerts")
+			proxyHandler(w, am, "/api/v2/alerts")
 		case r.URL.Path == "/api/v1/observability/metrics":
-			proxyGet(w, prom.URL+"/api/v1/query?tenant="+tenant+"&query="+r.URL.Query().Get("query"))
+			proxyHandler(w, prom, "/api/v1/query?tenant="+tenant+"&query="+r.URL.Query().Get("query"))
 		case r.URL.Path == "/api/v1/lifecycle/plan":
 			_ = json.NewEncoder(w).Encode(map[string]any{"tenant_id": tenant, "plan_hash": validPlanHash})
 		case r.URL.Path == "/api/v1/lifecycle/run":

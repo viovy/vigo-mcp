@@ -119,6 +119,13 @@ func validateCallPreconditions(p auth.Principal, spec callSpec) error {
 	return nil
 }
 
+type callAuditMeta struct {
+	storyID     string
+	jobID       string
+	traceparent string
+	start       time.Time
+}
+
 func (g *Gateway) executeTool(
 	ctx context.Context,
 	spec callSpec,
@@ -128,23 +135,26 @@ func (g *Gateway) executeTool(
 	g.Metrics.ToolCallsTotal.Add(1)
 
 	p, err := g.resolvePrincipal(ctx)
-	traceparent := auth.TraceparentFromContext(ctx)
-	storyID := firstNonEmpty(spec.StoryID, p.StoryID)
-	jobID := firstNonEmpty(spec.JobID, p.JobID)
+	am := callAuditMeta{
+		storyID:     firstNonEmpty(spec.StoryID, p.StoryID),
+		jobID:       firstNonEmpty(spec.JobID, p.JobID),
+		traceparent: auth.TraceparentFromContext(ctx),
+		start:       start,
+	}
 	if err != nil {
-		return g.recordDeny(spec, p, storyID, jobID, traceparent, start, http.StatusUnauthorized, err), nil, nil
+		return g.recordDeny(spec, p, am, http.StatusUnauthorized, err), nil, nil
 	}
 	if err := validateCallPreconditions(p, spec); err != nil {
 		status := http.StatusForbidden
 		if !errors.Is(err, auth.ErrForbidden) && err.Error() != errCrossTenant {
 			status = http.StatusBadRequest
 		}
-		return g.recordDeny(spec, p, storyID, jobID, traceparent, start, status, err), nil, nil
+		return g.recordDeny(spec, p, am, status, err), nil, nil
 	}
 
 	meta := client.CallMeta{
 		Principal:      p,
-		Traceparent:    traceparent,
+		Traceparent:    am.traceparent,
 		PlanHash:       strings.TrimSpace(spec.PlanHash),
 		IdempotencyKey: strings.TrimSpace(spec.IdempotencyKey),
 		ApprovalHeader: strings.TrimSpace(spec.ApprovalValue),
@@ -156,12 +166,12 @@ func (g *Gateway) executeTool(
 		if errors.As(err, &apiErr) {
 			status = apiErr.StatusCode
 		}
-		return g.recordDeny(spec, p, storyID, jobID, traceparent, start, status, err), nil, nil
+		return g.recordDeny(spec, p, am, status, err), nil, nil
 	}
-	return g.recordAllow(spec, p, storyID, jobID, traceparent, start, res), nil, nil
+	return g.recordAllow(spec, p, am, res), nil, nil
 }
 
-func (g *Gateway) recordDeny(spec callSpec, p auth.Principal, storyID, jobID, traceparent string, start time.Time, status int, err error) *mcp.CallToolResult {
+func (g *Gateway) recordDeny(spec callSpec, p auth.Principal, am callAuditMeta, status int, err error) *mcp.CallToolResult {
 	g.Metrics.ToolDenialsTotal.Add(1)
 	_ = g.Audit.Log(audit.Record{
 		CallerID:       firstNonEmpty(p.ClientID, p.Subject),
@@ -169,14 +179,14 @@ func (g *Gateway) recordDeny(spec callSpec, p auth.Principal, storyID, jobID, tr
 		Tool:           spec.Tool,
 		Tier:           spec.Tier,
 		ResourceID:     spec.ResourceID,
-		JobID:          jobID,
-		StoryID:        storyID,
-		Traceparent:    traceparent,
+		JobID:          am.jobID,
+		StoryID:        am.storyID,
+		Traceparent:    am.traceparent,
 		PlanHash:       spec.PlanHash,
 		IdempotencyKey: spec.IdempotencyKey,
 		Decision:       audit.DecisionDeny,
 		HTTPStatus:     status,
-		DurationMS:     time.Since(start).Milliseconds(),
+		DurationMS:     time.Since(am.start).Milliseconds(),
 		Error:          err.Error(),
 	})
 	payload, _ := json.Marshal(map[string]any{
@@ -190,7 +200,7 @@ func (g *Gateway) recordDeny(spec callSpec, p auth.Principal, storyID, jobID, tr
 	}
 }
 
-func (g *Gateway) recordAllow(spec callSpec, p auth.Principal, storyID, jobID, traceparent string, start time.Time, res client.Response) *mcp.CallToolResult {
+func (g *Gateway) recordAllow(spec callSpec, p auth.Principal, am callAuditMeta, res client.Response) *mcp.CallToolResult {
 	clamped := clamp.ClampJSON(res.Body, g.MaxResponseBytes)
 	if clamped.Truncated {
 		g.Metrics.ClampedTotal.Add(1)
@@ -201,14 +211,14 @@ func (g *Gateway) recordAllow(spec callSpec, p auth.Principal, storyID, jobID, t
 		Tool:           spec.Tool,
 		Tier:           spec.Tier,
 		ResourceID:     spec.ResourceID,
-		JobID:          jobID,
-		StoryID:        storyID,
-		Traceparent:    traceparent,
+		JobID:          am.jobID,
+		StoryID:        am.storyID,
+		Traceparent:    am.traceparent,
 		PlanHash:       spec.PlanHash,
 		IdempotencyKey: spec.IdempotencyKey,
 		Decision:       audit.DecisionAllow,
 		HTTPStatus:     res.StatusCode,
-		DurationMS:     time.Since(start).Milliseconds(),
+		DurationMS:     time.Since(am.start).Milliseconds(),
 		OriginalBytes:  clamped.OriginalBytes,
 		ReturnedBytes:  clamped.ReturnedBytes,
 		ClampedBytes:   clamped.OmittedBytes,

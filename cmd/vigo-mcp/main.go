@@ -57,7 +57,9 @@ func buildGateway(cfg config.Config) (*mcpserver.Gateway, func(), error) {
 		return nil, nil, err
 	}
 	var auditLogger *audit.Logger
-	cleanup := func() {}
+	cleanup := func() {
+		// Stderr writer is process-owned and requires no close.
+	}
 	if cfg.AuditLogPath != "" {
 		l, err := audit.OpenFileLogger(cfg.AuditLogPath)
 		if err != nil {
