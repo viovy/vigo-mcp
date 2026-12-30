@@ -1,0 +1,30 @@
+{
+  "id": "bb281600-0894-4000-8000-202612300001",
+  "story_id": "STORY-VIGO-0894",
+  "topic": "STORY-VIGO-0894",
+  "type": "fix_review",
+  "status": "open",
+  "severity": "high",
+  "violated_rule_id": "RULE-CRITIC-04",
+  "generated_by": "agy",
+  "model": "gemini-4-carbon-medium",
+  "scheme_iteration": 0,
+  "created_at": "2026-12-30T20:46:27+02:00",
+  "review_report": "tmp/reports/reviews/2026-12-30-review-v0-bb2816-STORY-VIGO-0894.md",
+  "summary": "Missing root Jenkinsfile in vigo-mcp required by STORY-VIGO-0894 AC 1 (Streamable HTTP + stdio, Dockerfile, Jenkinsfile, independent CI/deploy).",
+  "findings": [
+    {
+      "finding_key": "F1",
+      "class": "obvious",
+      "severity": "P1",
+      "category": "spec_conformance",
+      "violated_rule_id": "RULE-CRITIC-04",
+      "file_path": "Jenkinsfile",
+      "start_line": 1,
+      "end_line": 1,
+      "title": "Missing Jenkinsfile required by AC 1 for standalone viovy/vigo-mcp CI/deploy",
+      "description": "Acceptance Criterion 1 explicitly mandates 'Create standalone OSS-clean Go submodule viovy/vigo-mcp (Streamable HTTP + stdio, Dockerfile, Jenkinsfile, independent CI/deploy)'. Dockerfile and Go packages exist on disk, but Jenkinsfile does not exist at /home/romeo/work/meta-repo-02/vigo-mcp/Jenkinsfile.",
+      "remediation": "Add a root Jenkinsfile in vigo-mcp executing OSS-clean Go validation (go vet ./..., go test -race ./...), Docker image build from Dockerfile (with GIT_VERSION and GIT_COMMIT build args), and independent CI/deploy stages."
+    }
+  ]
+}

@@ -1,0 +1,37 @@
+{
+  "work_archetype": "SECURITY_INFRA_CRITICAL",
+  "score": 100,
+  "blast_radius_flags": [
+    "ast:security-import:golang.org/x/oauth2",
+    "ast:security-import:golang.org/x/oauth2/clientcredentials",
+    "infra:security-or-cluster-config",
+    "security:auth"
+  ],
+  "runtime_code_touched": true,
+  "selected_profile": "fortress-3pass",
+  "context_tokens_sent": 6356,
+  "max_tool_calls": 5,
+  "implementer_family": "gemini",
+  "selected_candidates": [
+    {
+      "tool": "cursor",
+      "model": "cursor-auto",
+      "model_family": "claude",
+      "cost_tier": 2
+    },
+    {
+      "tool": "opencode",
+      "model": "deepseek-flash",
+      "model_family": "deepseek",
+      "cost_tier": 1
+    }
+  ],
+  "escalated": false,
+  "eval_duration_us": 153630,
+  "canonical_prefix_sha256": "25f50c9e854709fae5e51f2de8a96dee6d79fc2654f3db266bde0fcc6c4f4677",
+  "allow_single_tool_fallback": true,
+  "authoring_repo": "vigo-mcp",
+  "source_repos": [
+    "vigo-mcp"
+  ]
+}

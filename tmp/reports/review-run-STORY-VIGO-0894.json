@@ -1,0 +1,141 @@
+{
+  "status": "FAILED",
+  "story_id": "STORY-VIGO-0894",
+  "scope": "full",
+  "context_bundle_path": "/home/romeo/work/meta-repo-02/vigo-mcp/tmp/reports/review-context-STORY-VIGO-0894-v0.md",
+  "receipt_path": "tmp/reports/review-run-STORY-VIGO-0894.json",
+  "tree_sha": "f5f4f14c00c0b1b612609786b60173b97d91b604",
+  "ca_eval": {
+    "work_archetype": "SECURITY_INFRA_CRITICAL",
+    "score": 100,
+    "blast_radius_flags": [
+      "ast:security-import:golang.org/x/oauth2",
+      "ast:security-import:golang.org/x/oauth2/clientcredentials",
+      "infra:security-or-cluster-config",
+      "security:auth"
+    ],
+    "runtime_code_touched": true,
+    "selected_profile": "fortress-3pass",
+    "context_tokens_sent": 6356,
+    "max_tool_calls": 5,
+    "implementer_family": "gemini",
+    "selected_candidates": [
+      {
+        "tool": "cursor",
+        "model": "cursor-auto",
+        "model_family": "claude",
+        "cost_tier": 2
+      },
+      {
+        "tool": "opencode",
+        "model": "deepseek-flash",
+        "model_family": "deepseek",
+        "cost_tier": 1
+      }
+    ],
+    "escalated": false,
+    "eval_duration_us": 153630,
+    "canonical_prefix_sha256": "25f50c9e854709fae5e51f2de8a96dee6d79fc2654f3db266bde0fcc6c4f4677",
+    "allow_single_tool_fallback": true,
+    "authoring_repo": "vigo-mcp",
+    "source_repos": [
+      "vigo-mcp"
+    ]
+  },
+  "iterations_run": [
+    {
+      "index": 0,
+      "tool": "agy",
+      "model": "gemini-4-carbon-medium",
+      "model_family": "gemini",
+      "cost_tier": 2,
+      "status": "FIX_REQUIRED",
+      "axis": "spec",
+      "spec_verdict": "FAIL",
+      "artifact_path": "tmp/reports/reviews/2026-12-30-review-v0-bb2816-STORY-VIGO-0894.md",
+      "tree_sha": "f5f4f14c00c0b1b612609786b60173b97d91b604",
+      "fallback_reason": "agy/gemini-4-carbon-high -\u003e agy/gemini-4-carbon-medium (broker:enabled)",
+      "context_tokens": 6356,
+      "p0_count": 0,
+      "p1_count": 1,
+      "p2_count": 0,
+      "materiality_gate": {
+        "version": "1.0.0",
+        "reviewer_tool": "agy",
+        "reviewer_model": "gemini-4-carbon-medium",
+        "prompt_profile": "architecture_deep",
+        "scheme_profile": "fortress-3pass",
+        "parsed_findings": 1,
+        "persisted_findings": 1,
+        "discarded_findings_count": 0,
+        "discarded_findings": []
+      },
+      "input_tokens": 41923,
+      "output_tokens": 16266,
+      "cached_tokens": 149281,
+      "uncached_input_output_tokens": 58189,
+      "processed_prompt_tokens": 191204,
+      "equivalent_api_usd": 0.265659,
+      "token_source": "transcript"
+    }
+  ],
+  "sir_envelope": {
+    "schema_version": 2,
+    "status": "SIR_BOUNDARY_HALT",
+    "story_id": "STORY-VIGO-0894",
+    "checkpoint": {
+      "id": "checkpoint-run-STORY-VIGO-0894",
+      "completed_stages": [
+        "PREFLIGHT"
+      ],
+      "halted_stage": "RUN_REVIEW_SCHEME",
+      "git_tree_sha": "f5f4f14c00c0b1b612609786b60173b97d91b604",
+      "resume_cmd": "autopilot review-scheme run --story-id STORY-VIGO-0894 --live"
+    },
+    "incident": {
+      "sir_code": "SIR_REVIEW_EXECUTION_FAILED",
+      "summary": "Review iteration failed: architecture_deep attempt 1 reported NOT CLEAN findings (verdict: FIX_REQUIRED, open SIR: bb281600-0894-4000-8000-202612300001); remediation must be executed before proceeding",
+      "locations": [
+        "/home/romeo/work/meta-repo-02/vigo-mcp/tmp/reports/reviews"
+      ],
+      "raw_log_path": "tmp/reports/review-scheme-STORY-VIGO-0894.json",
+      "action_class": "AUTO_REMEDIATE_IN_FLOW"
+    },
+    "hydrated_canonical_context": {
+      "tokens_injected": 172,
+      "rules": [
+        {
+          "id": "RULE-REV-01",
+          "source": "ai/rules/review_scheme_enforcement.md",
+          "directive": "Multi-model review scheme convergence required before merge",
+          "remediation": "Execute pending review iterations and resolve all open findings",
+          "tokens": 42
+        },
+        {
+          "id": "RULE-REV-02",
+          "source": "ai/rules/review_scheme_iteration_integrity.md",
+          "directive": "Every review iteration must be recorded with tree provenance",
+          "remediation": "Re-run the failed iteration after remediation; do not reuse stale proofs",
+          "tokens": 36
+        },
+        {
+          "id": "RULE-SIR-14",
+          "source": "pkg/canonical/embedded/ai/rules/sir_action_class_continuation.md",
+          "directive": "SIR_BOUNDARY_HALT is a routing signal; AUTO_REMEDIATE_IN_FLOW and AUTO_RETRY_TRANSIENT mandate in-turn continuation",
+          "remediation": "(1) implementer fixes all cited findings/SIR, (2) re-run the iteration verification command, (3) re-run autopilot review-scheme run --live; never emit a report-only halt",
+          "tokens": 64
+        }
+      ],
+      "instincts": [
+        {
+          "id": "INST-016",
+          "match_regex": "SIR_REVIEW_.*",
+          "remediation": "Run autopilot review-scheme run --live to resolve review drift",
+          "tokens": 30
+        }
+      ],
+      "iazio_mcp_escalation_hint": "Run autopilot review-scheme run --live"
+    }
+  },
+  "duration": 180597918254
+}
