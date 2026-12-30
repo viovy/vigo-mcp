@@ -245,3 +245,87 @@ func TestPlanParameterPollutionTraversalAuditFailClosedAndErrorClamp(t *testing.
 		t.Fatalf("expected AuditErrorsTotal=1, got %d", gwFail.Metrics.AuditErrorsTotal.Load())
 	}
 }
+
+func TestExtensionToolHandlersAndTiers(t *testing.T) {
+	planHash := strings.Repeat("e", 64)
+	apiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/extensions":
+			_, _ = w.Write([]byte(`[{"id":"postgresql"}]`))
+		case "/api/v1/extensions/postgresql/report":
+			_, _ = w.Write([]byte(`{"extension_id":"postgresql","status":"WARNING"}`))
+		case "/api/v1/extensions/postgresql/plan":
+			_, _ = w.Write([]byte(`{"plan_hash":"` + planHash + `"}`))
+		case "/api/v1/extensions/postgresql/actions":
+			_, _ = w.Write([]byte(`{"status":"COMPLETED"}`))
+		case "/api/v1/extensions/postgresql/outcomes":
+			_, _ = w.Write([]byte(`{"extension_id":"postgresql","outcomes":[]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer apiSrv.Close()
+
+	var auditBuf bytes.Buffer
+	gw := &Gateway{
+		Client:           client.New(apiSrv.URL, apiSrv.Client()),
+		Audit:            audit.NewLogger(&auditBuf),
+		MaxResponseBytes: 4096,
+		Metrics:          &Metrics{},
+	}
+	_ = gw.NewServer()
+
+	opsCtx := auth.WithPrincipal(context.Background(), auth.Principal{
+		Subject: "ops", ClientID: "vigo-mcp-m2m", TenantID: "tenant-a",
+		Scopes: map[string]bool{auth.ScopeRead: true, auth.ScopePlan: true, auth.ScopeOperate: true},
+	})
+	adminCtx := auth.WithPrincipal(context.Background(), auth.Principal{
+		Subject: "admin", ClientID: "vigo-mcp-m2m", TenantID: "tenant-a",
+		Scopes: map[string]bool{auth.ScopeRead: true, auth.ScopePlan: true, auth.ScopeOperate: true, auth.ScopeAdmin: true},
+	})
+
+	assertExtensionReadAndPlan(t, gw, opsCtx)
+	assertExtensionExecTiers(t, gw, opsCtx, adminCtx, planHash)
+}
+
+func assertExtensionReadAndPlan(t *testing.T, gw *Gateway, ctx context.Context) {
+	t.Helper()
+	if r, _, _ := gw.handleExtensionList(ctx, nil, CommonArgs{}); r.IsError {
+		t.Fatalf("extension list failed: %+v", r)
+	}
+	if r, _, _ := gw.handleExtensionReport(ctx, nil, ExtensionRefArgs{ExtensionID: "postgresql"}); r.IsError {
+		t.Fatalf("extension report failed: %+v", r)
+	}
+	if r, _, _ := gw.handleExtensionReport(ctx, nil, ExtensionRefArgs{ExtensionID: "../secret"}); !r.IsError {
+		t.Fatal("expected traversal rejection on report")
+	}
+	if r, _, _ := gw.handleExtensionOutcomes(ctx, nil, ExtensionRefArgs{ExtensionID: "postgresql"}); r.IsError {
+		t.Fatalf("extension outcomes failed: %+v", r)
+	}
+	if r, _, _ := gw.handleExtensionPlan(ctx, nil, PlanExtensionActionArgs{ExtensionID: "postgresql", ActionID: "vacuum-analyze", Parameters: map[string]any{"table": "events"}}); r.IsError {
+		t.Fatalf("extension plan failed: %+v", r)
+	}
+	if r, _, _ := gw.handleExtensionPlan(ctx, nil, PlanExtensionActionArgs{ExtensionID: "postgresql"}); !r.IsError {
+		t.Fatal("expected missing action_id error on plan")
+	}
+}
+
+func assertExtensionExecTiers(t *testing.T, gw *Gateway, opsCtx, adminCtx context.Context, planHash string) {
+	t.Helper()
+	if r, _, _ := gw.handleExtensionExecute(opsCtx, nil, ExecuteExtensionActionArgs{ExtensionID: "postgresql", ActionID: "vacuum-analyze", PlanHash: planHash, IdempotencyKey: "ek-1"}); r.IsError {
+		t.Fatalf("Tier 2 execute failed: %+v", r)
+	}
+	if r, _, _ := gw.handleExtensionExecute(opsCtx, nil, ExecuteExtensionActionArgs{ExtensionID: "postgresql", ActionID: "vacuum-analyze", PlanHash: "bad", IdempotencyKey: "ek-2"}); !r.IsError {
+		t.Fatal("expected invalid plan_hash rejection")
+	}
+	if r, _, _ := gw.handleExtensionExecute(opsCtx, nil, ExecuteExtensionActionArgs{ExtensionID: "hydra", ActionID: "rotate-jwk", Tier: 3, PlanHash: planHash, IdempotencyKey: "ek-3", ApprovalToken: "sig"}); !r.IsError {
+		t.Fatal("expected ops scope denied on Tier 3 extension execute")
+	}
+	if r, _, _ := gw.handleExtensionExecute(adminCtx, nil, ExecuteExtensionActionArgs{ExtensionID: "hydra", ActionID: "rotate-jwk", Tier: 3, PlanHash: planHash, IdempotencyKey: "ek-4"}); !r.IsError {
+		t.Fatal("expected missing approval_token denied on Tier 3 extension execute")
+	}
+	if r, _, _ := gw.handleExtensionExecute(adminCtx, nil, ExecuteExtensionActionArgs{ExtensionID: "postgresql", ActionID: "vacuum-analyze", Tier: 3, PlanHash: planHash, IdempotencyKey: "ek-5", ApprovalToken: "hmac.ok"}); r.IsError {
+		t.Fatalf("Tier 3 admin execute failed: %+v", r)
+	}
+}

@@ -33,6 +33,7 @@ const (
 	pathLifecyclePlan = "/api/v1/lifecycle/plan"
 	pathLifecycleRun  = "/api/v1/lifecycle/run"
 	pathFederations   = "/api/v1/federations"
+	pathExtensions    = "/api/v1/extensions"
 )
 
 var validResourceIDPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$`)
@@ -314,4 +315,45 @@ func (c *Client) FailoverFederation(ctx context.Context, federationID string, pa
 		return Response{StatusCode: http.StatusBadRequest}, err
 	}
 	return c.do(ctx, http.MethodPost, pathFederations+"/"+url.PathEscape(trimmed)+"/failover", payload, meta)
+}
+
+// ListExtensions fetches registered platform extensions and AppPlugin v2 descriptors.
+func (c *Client) ListExtensions(ctx context.Context, meta CallMeta) (Response, error) {
+	return c.do(ctx, http.MethodGet, pathExtensions, nil, meta)
+}
+
+// GetExtensionReport collects a health/audit report for the given extension ID.
+func (c *Client) GetExtensionReport(ctx context.Context, extensionID string, meta CallMeta) (Response, error) {
+	trimmed := strings.TrimSpace(extensionID)
+	if err := ValidateResourceID(trimmed); err != nil {
+		return Response{StatusCode: http.StatusBadRequest}, err
+	}
+	return c.do(ctx, http.MethodGet, pathExtensions+"/"+url.PathEscape(trimmed)+"/report", nil, meta)
+}
+
+// PlanExtensionAction generates a dry-run plan and SHA-256 plan_hash for an extension action.
+func (c *Client) PlanExtensionAction(ctx context.Context, extensionID string, payload map[string]any, meta CallMeta) (Response, error) {
+	trimmed := strings.TrimSpace(extensionID)
+	if err := ValidateResourceID(trimmed); err != nil {
+		return Response{StatusCode: http.StatusBadRequest}, err
+	}
+	return c.do(ctx, http.MethodPost, pathExtensions+"/"+url.PathEscape(trimmed)+"/plan", payload, meta)
+}
+
+// ExecuteExtensionAction invokes a Tier 2/3 extension remediation action.
+func (c *Client) ExecuteExtensionAction(ctx context.Context, extensionID string, payload map[string]any, meta CallMeta) (Response, error) {
+	trimmed := strings.TrimSpace(extensionID)
+	if err := ValidateResourceID(trimmed); err != nil {
+		return Response{StatusCode: http.StatusBadRequest}, err
+	}
+	return c.do(ctx, http.MethodPost, pathExtensions+"/"+url.PathEscape(trimmed)+"/actions", payload, meta)
+}
+
+// ListExtensionOutcomes fetches recorded remediation outcomes and promotion candidates.
+func (c *Client) ListExtensionOutcomes(ctx context.Context, extensionID string, meta CallMeta) (Response, error) {
+	trimmed := strings.TrimSpace(extensionID)
+	if err := ValidateResourceID(trimmed); err != nil {
+		return Response{StatusCode: http.StatusBadRequest}, err
+	}
+	return c.do(ctx, http.MethodGet, pathExtensions+"/"+url.PathEscape(trimmed)+"/outcomes", nil, meta)
 }
