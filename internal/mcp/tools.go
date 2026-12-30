@@ -19,6 +19,7 @@ const (
 	fieldLayer          = "layer"
 	fieldPlanHash       = "plan_hash"
 	fieldIdempotencyKey = "idempotency_key"
+	fieldDryRun         = "dry_run"
 )
 
 // CommonArgs holds optional tenant and audit correlation metadata shared by tools.
@@ -280,7 +281,7 @@ func (g *Gateway) handlePlanCluster(ctx context.Context, _ *mcp.CallToolRequest,
 		}
 		payload[fieldClusterID] = strings.TrimSpace(args.ClusterID)
 		payload[fieldAction] = strings.TrimSpace(args.Action)
-		payload["dry_run"] = true
+		payload[fieldDryRun] = true
 		if args.Layer != "" {
 			payload[fieldLayer] = strings.TrimSpace(args.Layer)
 		}
@@ -500,7 +501,7 @@ func (g *Gateway) handleExtensionPlan(ctx context.Context, _ *mcp.CallToolReques
 		}
 		payload := map[string]any{
 			fieldActionID: strings.TrimSpace(args.ActionID),
-			"dry_run":     true,
+			fieldDryRun:   true,
 		}
 		if len(args.Parameters) > 0 {
 			payload[fieldParameters] = args.Parameters
