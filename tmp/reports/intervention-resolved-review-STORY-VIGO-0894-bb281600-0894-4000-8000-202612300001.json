@@ -1,0 +1,32 @@
+{
+  "intervention_id": "bb281600-0894-4000-8000-202612300001",
+  "type": "fix_review",
+  "repo": "",
+  "repo_path": "",
+  "branch": "",
+  "task": "",
+  "context": {
+    "resolution": "Superseded by verified CLEAN review pass 2026-12-30-review-v0-bb2816-STORY-VIGO-0894.md",
+    "resolved_by": "autopilot-fleet"
+  },
+  "verification": "",
+  "resume_command": "",
+  "severity": "high",
+  "status": "resolved",
+  "timeout_s": 0,
+  "max_attempts": 0,
+  "attempt": 0,
+  "timestamp": "",
+  "remediation_loop": "",
+  "story_id": "STORY-VIGO-0894",
+  "authorized_slug": "",
+  "scheme_iteration": 0,
+  "generated_by": "agy",
+  "resolution_reason": "Superseded by verified CLEAN review pass 2026-12-30-review-v0-bb2816-STORY-VIGO-0894.md",
+  "resolution_note": "Superseded by verified CLEAN review pass 2026-12-30-review-v0-bb2816-STORY-VIGO-0894.md",
+  "resolution": "Superseded by verified CLEAN review pass 2026-12-30-review-v0-bb2816-STORY-VIGO-0894.md",
+  "resolved_by": "autopilot-fleet",
+  "resolved_at": "2026-12-30T19:06:36Z",
+  "verification_ok": true,
+  "path": "/home/romeo/work/meta-repo-02/vigo-mcp/tmp/reports/intervention-resolved-review-STORY-VIGO-0894-bb281600-0894-4000-8000-202612300001.json"
+}

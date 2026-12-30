@@ -3,13 +3,13 @@
   "schema": "v1",
   "complete": false,
   "expected_iterations": 3,
-  "git_head_sha": "0a7fb0ab3f0703128dd5b398da59c587fae61c6e",
-  "tree_sha": "f5f4f14c00c0b1b612609786b60173b97d91b604",
-  "head_commit_sha": "0a7fb0ab3f0703128dd5b398da59c587fae61c6e",
+  "git_head_sha": "6a925ed1b07477d7e08e76c3b2a736e25addd57b",
+  "tree_sha": "119ebcf29c80b13ac127715b0c69d3a4485e4178",
+  "head_commit_sha": "6a925ed1b07477d7e08e76c3b2a736e25addd57b",
   "submodule_tree_shas": {
     "home-infra": "05450e73de40792fce2037ffe055f77626b2f37b",
-    "vigo": "d21aa71b4a9048050e7ac764e05794539e0a2826",
-    "vigo-mcp": "f5f4f14c00c0b1b612609786b60173b97d91b604"
+    "vigo": "2b99124be6beec3b543de61b55cbd447310c4f1e",
+    "vigo-mcp": "a4218fa2b447b7e6f08f549aa1dc4c10a2a620ad"
   },
   "ca_eval": {
     "work_archetype": "SECURITY_INFRA_CRITICAL",
@@ -22,16 +22,10 @@
     ],
     "runtime_code_touched": true,
     "selected_profile": "fortress-3pass",
-    "context_tokens_sent": 6356,
+    "context_tokens_sent": 6621,
     "max_tool_calls": 5,
     "implementer_family": "gemini",
     "selected_candidates": [
-      {
-        "tool": "cursor",
-        "model": "cursor-auto",
-        "model_family": "claude",
-        "cost_tier": 2
-      },
       {
         "tool": "opencode",
         "model": "deepseek-flash",
@@ -40,21 +34,24 @@
       }
     ],
     "escalated": false,
-    "eval_duration_us": 153630,
+    "eval_duration_us": 204030,
     "canonical_prefix_sha256": "25f50c9e854709fae5e51f2de8a96dee6d79fc2654f3db266bde0fcc6c4f4677",
+    "delta_compacted": true,
     "allow_single_tool_fallback": true,
+    "single_tool_fallback_used": true,
+    "single_tool_fallback_reason": "single-tool fallback allowed: only 1 usable (tool, model_family) pair(s) on host ([opencode:deepseek]); unavailable/unbudgeted: cursor/cursor-auto (quota-exceeded: ActionRequiredError: You've hit your usage limit You've saved $1468 on API model usage this month with Pro+. Switch to a different model or, retry_after: 14271s); cursor/grok-4.7-high (quota-exceeded: ActionRequiredError: You've hit your usage limit You've saved $1468 on API model usage this month with Pro+. Switch to a different model or, retry_after: 5910s); agy/gemini-4-argon-high (disabled: Model removed from agy CLI (invalid model selection); replaced by Gemini 4 Neon/Carbon/Hydrogen (STORY-IAZIO-0296)); agy/claude-opus-5-5-high (quota-exceeded: error: Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 144h4m59s.\nAGY_ERROR: {, retry_after: 15109s); agy/claude-sonnet-5-5-high (quota-exceeded: error: Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 144h5m13s.\nAGY_ERROR: {, retry_after: 15109s); agy/claude-sonnet-5-5-medium (quota-exceeded: error: Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 144h5m6s.\nAGY_ERROR: {\", retry_after: 15110s); agy/gemini-4-argon-medium (disabled: Model removed from agy CLI (invalid model selection); replaced by Gemini 4 Neon/Carbon/Hydrogen (STORY-IAZIO-0296)); agy/gemini-pro-orchestrator (enabled: model agy/gemini-pro-orchestrator is non-eligible for automated review queues); opencode/nemotron-3.5-lightning-30b-a3b (disabled: NVIDIA NIM is denied by default; add a repo-scoped allow rule for approved submodules.); agy/gemini-4-carbon-high (enabled: forbid self approval: candidate model family \"gemini\" matches implementer family \"gemini\" on iteration 0); agy/gemini-4-neon-high (enabled: forbid self approval: candidate model family \"gemini\" matches implementer family \"gemini\" on iteration 0); agy/gemini-4-hydrogen-high (enabled: forbid self approval: candidate model family \"gemini\" matches implementer family \"gemini\" on iteration 0); agy/gemini-4-hydrogen-medium (enabled: forbid self approval: candidate model family \"gemini\" matches implementer family \"gemini\" on iteration 0); agy/gemini-4-carbon-medium (enabled: forbid self approval: candidate model family \"gemini\" matches implementer family \"gemini\" on iteration 0)",
     "authoring_repo": "vigo-mcp",
     "source_repos": [
       "vigo-mcp"
     ]
   },
-  "hmac_signature": "df5a9b2ff68c57c7141ccf8bf4e6a9c8ef205ce9f99b3568019fd2adf0353437",
+  "hmac_signature": "9fdb0aaeb886b13d8db020bf1d8c655a32301820edbe5a1a0aac59164c4cdd83",
   "iterations": [
     {
       "index": 0,
       "metadata_index": 0,
       "scheme_iteration": 0,
-      "recorded_at": "2026-12-30T18:49:14.06582135Z",
+      "recorded_at": "2026-12-30T19:06:36.366056013Z",
       "tool": "agy",
       "model": "gemini-4-carbon-medium",
       "agent": "adversarial-reviewer",
@@ -66,33 +63,51 @@
       "requested_tool": "agy",
       "requested_model": "gemini-4-carbon-high",
       "used_fallback": true,
-      "fallback_reason": "agy/gemini-4-carbon-high -\u003e agy/gemini-4-carbon-medium (broker:enabled)",
+      "fallback_reason": "agy/gemini-4-carbon-high -\u003e agy/gemini-4-carbon-medium (sticky_family:gemini)",
+      "review_file": "tmp/reports/reviews/2026-12-30-review-v0-bb2816-STORY-VIGO-0894.md",
+      "source_repo": "vigo-mcp",
+      "state": "CLEAN",
+      "conversation_id": "b628b095-4104-4b76-b580-06fc90cf0f87",
+      "transcript_path": "/home/romeo/.gemini/antigravity-cli/brain/b628b095-4104-4b76-b580-06fc90cf0f87/.system_generated/logs/transcript.jsonl",
+      "transcript_sha256": "3c2f5b55b42d875f2ee72343705bfd5cca7956532e2a411b199874a7aa0d618b",
+      "git_head_sha": "6a925ed1b07477d7e08e76c3b2a736e25addd57b",
+      "tree_sha": "904c0d91ccc633605fb71f4d74ba0ecc02321af6",
+      "duration_ms": 184932,
+      "story_id": "STORY-VIGO-0894",
+      "hmac_signature": "99b2abed3b6bfbf3d98ffde1cd5b85fdf9e678824ed38b28fbbfabacb8e402b7"
+    },
+    {
+      "index": 1,
+      "metadata_index": 1,
+      "scheme_iteration": 1,
+      "recorded_at": "2026-12-30T19:07:16.171216223Z",
+      "tool": "opencode",
+      "model": "deepseek/deepseek-flash",
+      "agent": "build",
+      "implementer": "agy",
+      "prompt_profile": "adversarial_arch",
+      "kind": "fixed",
+      "story_path": "api://stories/STORY-VIGO-0894",
+      "story_slug": "story-vigo-0894",
+      "requested_tool": "cursor",
+      "requested_model": "auto",
+      "used_fallback": true,
+      "fallback_reason": "cursor/auto -\u003e opencode/deepseek/deepseek-flash (broker:quota-exceeded, sticky_family:gemini)",
       "fallback_attempted": [
-        "agy(gemini-4-carbon-high)[skipped:enabled]",
-        "agy(gemini-4-carbon-medium)"
+        "cursor(auto)[skipped:quota-exceeded]",
+        "opencode(deepseek/deepseek-flash)"
       ],
-      "review_file": "api://reviews/47775",
-      "local_review_file": "tmp/reports/reviews/2026-12-30-review-v0-bb2816-STORY-VIGO-0894.md",
-      "review_id": "47775",
+      "review_file": "tmp/reports/reviews/2026-12-30-review-v1-a36254-STORY-VIGO-0894.md",
       "source_repo": "vigo-mcp",
       "state": "FIX_REQUIRED",
-      "conversation_id": "42f0ee0f-1020-4641-a05b-61897f87ab8c",
-      "transcript_path": "/home/romeo/.gemini/antigravity-cli/brain/42f0ee0f-1020-4641-a05b-61897f87ab8c/.system_generated/logs/transcript.jsonl",
-      "transcript_sha256": "06bfb8a318e02e9063efcebef198a0260e8d81e56f37a849006e35d830c10889",
-      "git_head_sha": "0a7fb0ab3f0703128dd5b398da59c587fae61c6e",
-      "tree_sha": "f5f4f14c00c0b1b612609786b60173b97d91b604",
-      "duration_ms": 169186,
+      "conversation_id": "ses_d37a71983ffev7Vn7dbLPDe1bp",
+      "transcript_path": "/home/romeo/work/meta-repo-02/vigo-mcp/tmp/reports/review-opencode-STORY-VIGO-0894-i1.log",
+      "transcript_sha256": "bfbbd68f365bb4806b6dbec2f09595a691b5626d0a9b25798cc29dfc2212b5e1",
+      "git_head_sha": "6a925ed1b07477d7e08e76c3b2a736e25addd57b",
+      "tree_sha": "a4218fa2b447b7e6f08f549aa1dc4c10a2a620ad",
+      "duration_ms": 37981,
       "story_id": "STORY-VIGO-0894",
-      "hmac_signature": "086e3dcd2e0dddaa8253152f98716ca02e9f1c93bbbd4684017463112b6d0fec",
-      "prompt_tokens": 41923,
-      "completion_tokens": 16266,
-      "total_tokens": 58189,
-      "cached_tokens": 149281,
-      "uncached_input_output_tokens": 58189,
-      "processed_prompt_tokens": 191204,
-      "equivalent_api_usd": 0.265659,
-      "billing_mode": "flat_rate_subscription",
-      "token_source": "transcript"
+      "hmac_signature": "331e350b72cefd73cbe812c62be84b0214e06042bbe68c87b2673cc57085d78c"
     }
   ]
 }

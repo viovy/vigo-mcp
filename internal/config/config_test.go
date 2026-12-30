@@ -91,7 +91,7 @@ func TestValidate(t *testing.T) {
 	}
 }
 
-func TestLoadFromEnvDefaultsAndOverrides(t *testing.T) {
+func TestLoadConfigDefaultsAndOverrides(t *testing.T) {
 	t.Setenv("VIGO_API_URL", "https://tian.go.ro/vigo/")
 	t.Setenv("VIGO_MCP_HTTP_ADDR", "")
 	t.Setenv("VIGO_MCP_BASE_PATH", "vigo-mcp/")
@@ -99,7 +99,7 @@ func TestLoadFromEnvDefaultsAndOverrides(t *testing.T) {
 	t.Setenv("VIGO_MCP_MAX_RESPONSE_BYTES", "4096")
 	t.Setenv(ProhibitedStaticAuthEnv, "")
 
-	cfg := LoadFromEnv()
+	cfg := LoadConfig()
 	if cfg.VigoAPIURL != "https://tian.go.ro/vigo" {
 		t.Fatalf("unexpected VigoAPIURL: %q", cfg.VigoAPIURL)
 	}
@@ -120,7 +120,7 @@ func TestLoadFromEnvDefaultsAndOverrides(t *testing.T) {
 	}
 
 	t.Setenv(ProhibitedStaticAuthEnv, "should-be-rejected")
-	if err := LoadFromEnv().Validate(); err == nil {
+	if err := LoadConfig().Validate(); err == nil {
 		t.Fatal("expected error when VIGO_API_TOKEN is set")
 	}
 }

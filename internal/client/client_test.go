@@ -99,8 +99,8 @@ func TestClientEndpointsAndHeaders(t *testing.T) {
 	if _, err := c.FailoverFederation(ctx, "fed-1", map[string]any{"target": "k8s-02"}, meta); err != nil {
 		t.Fatalf("FailoverFederation: %v", err)
 	}
-	var apiErr *APIError
+	var apiErr *VigoStatusError
 	if _, err := c.DestroyCluster(ctx, "missing", meta); !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusNotFound {
-		t.Fatalf("expected 404 APIError, got %v", err)
+		t.Fatalf("expected 404 VigoStatusError, got %v", err)
 	}
 }

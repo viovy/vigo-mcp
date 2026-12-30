@@ -33,13 +33,14 @@ const (
 	pathFederations   = "/api/v1/federations"
 )
 
-// APIError wraps a non-2xx HTTP status returned by vigo-api.
-type APIError struct {
+// VigoStatusError wraps a non-2xx HTTP status returned by vigo-api.
+// Named distinctly to preserve ADR-0222 decoupling from iazio-core.
+type VigoStatusError struct {
 	StatusCode int
 	Body       string
 }
 
-func (e *APIError) Error() string {
+func (e *VigoStatusError) Error() string {
 	return fmt.Sprintf("vigo-api returned HTTP %d: %s", e.StatusCode, e.Body)
 }
 
@@ -106,7 +107,7 @@ func (c *Client) do(ctx context.Context, method, path string, body any, meta Cal
 		return Response{}, fmt.Errorf("read vigo-api response: %w", err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return Response{StatusCode: resp.StatusCode, Body: raw}, &APIError{
+		return Response{StatusCode: resp.StatusCode, Body: raw}, &VigoStatusError{
 			StatusCode: resp.StatusCode,
 			Body:       strings.TrimSpace(string(raw)),
 		}

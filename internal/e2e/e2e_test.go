@@ -247,7 +247,7 @@ func TestE2EAuthSegregationAndStaticTokenBan(t *testing.T) {
 	// Static VIGO_API_TOKEN fallback is rejected at config validation.
 	t.Setenv("VIGO_API_URL", f.api.URL)
 	t.Setenv(config.ProhibitedStaticAuthEnv, "static-forbidden")
-	if err := config.LoadFromEnv().Validate(); err == nil {
+	if err := config.LoadConfig().Validate(); err == nil {
 		t.Fatal("expected config validation error when VIGO_API_TOKEN is set")
 	}
 

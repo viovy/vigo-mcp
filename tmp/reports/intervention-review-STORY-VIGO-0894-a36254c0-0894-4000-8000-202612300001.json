@@ -1,0 +1,39 @@
+{
+  "schema_version": "1",
+  "type": "fix_review",
+  "status": "open",
+  "generated_by": "opencode",
+  "story_id": "STORY-VIGO-0894",
+  "story_path": "api://stories/STORY-VIGO-0894",
+  "topic": "STORY-VIGO-0894",
+  "scheme_iteration": 1,
+  "prompt_profile": "adversarial_arch",
+  "kind": "fixed",
+  "review_axis": "standards",
+  "standards_verdict": "FAIL",
+  "review_file": "tmp/reports/reviews/2026-12-30-review-v1-a36254-STORY-VIGO-0894.md",
+  "findings": [
+    {
+      "finding_key": "F1",
+      "severity": "P1",
+      "category": "standards/simplicity-reuse",
+      "file_path": "internal/client/client.go",
+      "start_line": 42,
+      "end_line": 44,
+      "title": "Duplicate exported helper (*APIError).Error() instead of reusing shared iazio-core helper",
+      "description": "Deterministic pre-review sentinel SIMPLICITY_DUPLICATE_SHARED_HELPER: internal/client/client.go:42 defines (*APIError).Error() string, duplicating the exported helper signature APIError.Error() string already present in shared iazio-core httpclient/errors.go:26. No ADR justification in the reviewed diff. Violates the machine-enforced Reuse-Before-Write check.",
+      "remediation": "Reuse the existing shared iazio-core error primitive (or stdlib-backed equivalent) instead of the local (*APIError).Error() helper, or add an explicit ADR justification to the story, then re-run the standards gate."
+    },
+    {
+      "finding_key": "F2",
+      "severity": "P1",
+      "category": "standards/simplicity-reuse",
+      "file_path": "internal/config/config.go",
+      "start_line": 45,
+      "end_line": 79,
+      "title": "Duplicate exported helper LoadFromEnv() Config instead of reusing shared viovy-core-go helper",
+      "description": "Deterministic pre-review sentinel SIMPLICITY_DUPLICATE_SHARED_HELPER: internal/config/config.go:45 defines LoadFromEnv() Config, duplicating the exported helper signature LoadFromEnv() Config already present in shared viovy-core-go redissentinel/config.go:45. No ADR justification in the reviewed diff. Violates the machine-enforced Reuse-Before-Write check.",
+      "remediation": "Reuse or extend the existing shared config helper, isolating vigo-mcp-specific environment parsing behind that seam, or add an explicit ADR justification to the story, then re-run the standards gate."
+    }
+  ]
+}

@@ -131,7 +131,7 @@ Matched paths: internal/auth/auth.go, internal/auth/auth_test.go
 - [SIMPLICITY_DUPLICATE_SHARED_HELPER] `simplicity-reuse` (internal/config/config.go:45): duplicate exported helper signature LoadFromEnv() Config already present in viovy-core-go (redissentinel/config.go:45) — Reuse the existing shared/stdlib helper instead of duplicating exported signature LoadFromEnv (check iazio-core/pkg, autopilot/pkg, and internal helpers).
 
 ## 3. Changed Diff Hunks & Complete Enclosing Function/Method Bodies
-- **Modified Files in Scope (20)**: `internal/audit/audit.go`, `internal/auth/auth.go`, `internal/clamp/clamp.go`, `internal/client/client.go`, `internal/config/config.go`, `internal/mcp/server.go`, `internal/mcp/tools.go`, `internal/remoteserver/server.go`, `Dockerfile`, `cmd/vigo-mcp/main.go`, `go.mod`, `cmd/vigo-mcp/main_test.go`, `internal/audit/audit_test.go`, `internal/auth/auth_test.go`, `internal/clamp/clamp_test.go`, `internal/client/client_test.go`, `internal/config/config_test.go`, `internal/e2e/e2e_test.go`, `internal/mcp/tools_test.go`, `internal/remoteserver/server_test.go`
+- **Modified Files in Scope (21)**: `internal/audit/audit.go`, `internal/auth/auth.go`, `internal/clamp/clamp.go`, `internal/client/client.go`, `internal/config/config.go`, `internal/mcp/server.go`, `internal/mcp/tools.go`, `internal/remoteserver/server.go`, `Dockerfile`, `cmd/vigo-mcp/main.go`, `README.md`, `go.mod`, `cmd/vigo-mcp/main_test.go`, `internal/audit/audit_test.go`, `internal/auth/auth_test.go`, `internal/clamp/clamp_test.go`, `internal/client/client_test.go`, `internal/config/config_test.go`, `internal/e2e/e2e_test.go`, `internal/mcp/tools_test.go`, `internal/remoteserver/server_test.go`
 
 ### File: `internal/audit/audit.go`
 ```diff
@@ -173,7 +173,6 @@ index 0000000..cac4f49
 +	Traceparent    string `json:"traceparent,omitempty"`
 +	PlanHash       string `json:"plan_hash,omitempty"`
 +	IdempotencyKey string `json:"idempotency_key,omitempty"`
-+	Decision       string `json:"decision"`
 # ... [hunk lines capped for single-read pack; use surgical read_file if needed]
 ```
 
@@ -217,7 +216,6 @@ index 0000000..865c399
 +	// PlanHashHeaderName is the HTTP header carrying the 64-hex SHA-256 plan hash.
 +	PlanHashHeaderName = "X-Vigo-Plan-Hash"
 +	// TenantHeaderName is the HTTP header propagating the authenticated tenant ID.
-+	TenantHeaderName = "X-Tenant-ID"
 # ... [hunk lines capped for single-read pack; use surgical read_file if needed]
 ```
 
@@ -261,7 +259,6 @@ index 0000000..2217f15
 +
 +// ClampJSON enforces a strict maximum byte budget on JSON responses.
 +// Oversized payloads are replaced with a valid UTF-8 JSON envelope carrying
-+// truncation metadata and a bounded preview slice.
 # ... [hunk lines capped for single-read pack; use surgical read_file if needed]
 ```
 
@@ -305,7 +302,6 @@ index 0000000..b95a0f2
 +	pathObsHealth     = "/api/v1/observability/health"
 +	pathLifecyclePlan = "/api/v1/lifecycle/plan"
 +	pathLifecycleRun  = "/api/v1/lifecycle/run"
-+	pathFederations   = "/api/v1/federations"
 # ... [hunk lines capped for single-read pack; use surgical read_file if needed]
 ```
 
@@ -349,7 +345,6 @@ index 0000000..5a66f70
 +	HTTPAddr                string
 +	BasePath                string
 +	HydraAdminURL           string
-+	OAuthTokenURL           string
 # ... [hunk lines capped for single-read pack; use surgical read_file if needed]
 ```
 
@@ -393,7 +388,6 @@ index 0000000..f2d9ab0
 +	errMissingIdemKey   = "idempotency_key is required for mutating operations"
 +	errMissingApproval  = "approval_token is required for Tier 3 operations"
 +	errMissingClusterID = "cluster_id is required"
-+	errMissingFedID     = "federation_id is required"
 # ... [hunk lines capped for single-read pack; use surgical read_file if needed]
 ```
 
@@ -437,7 +431,6 @@ index 0000000..fa6af40
 +type ClusterRefArgs struct {
 +	CommonArgs
 +	ClusterID string `json:"cluster_id" jsonschema:"Target ViGo cluster identifier."`
-+}
 # ... [hunk lines capped for single-read pack; use surgical read_file if needed]
 ```
 
@@ -481,7 +474,6 @@ index 0000000..3c14e62
 +	Gateway               *mcpserver.Gateway
 +	MCPFactory            func(r *http.Request) *mcp.Server
 +}
-+
 # ... [hunk lines capped for single-read pack; use surgical read_file if needed]
 ```
 
@@ -563,8 +555,23 @@ index 0000000..3eae3a1
 +	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stderr, nil)))
 +	if err := run(os.Args[1:]); err != nil {
 +		slog.Error("vigo-mcp exited with error", slog.String("error", err.Error()))
-+		os.Exit(1)
 # ... [hunk lines capped for single-read pack; use surgical read_file if needed]
+```
+
+### File: `README.md`
+```diff
+diff --git a/README.md b/README.md
+index 671acc3..ec91257 100644
+--- a/README.md
++++ b/README.md
+@@ -5,3 +5,7 @@ Model Context Protocol (MCP) gateway for the ViGo infrastructure lifecycle platf
+ - Speaks **Streamable HTTP** (`vigo-mcp serve`) and **stdio** (`vigo-mcp stdio`).
+ - Proxies strictly to `vigo-api` OpenAPI `/api/v1/*` JSON endpoints — zero direct PostgreSQL, Docker socket, or Kubernetes access.
+ - Enforces Ory Hydra OAuth2 Bearer introspection, tenant isolation (`X-Tenant-ID`), auth segregation (dedicated `vigo-mcp-m2m` client), tiered scopes (`vigo:read`, `vigo:plan`, `vigo:operate`, `vigo:admin`), response token-budget clamping, and immutable JSONL audit logging.
++
++## Build & Packaging
++
++Container images build directly from the root `Dockerfile` (`vigo-mcp serve`). External CI/CD pipelines, deployment manifests, and OAuth/Sonar descriptors are maintained in the `viovy/vigo` umbrella repository to keep this leaf repository free of CI and governance metadata.
 ```
 
 ### File: `go.mod`
@@ -572,13 +579,6 @@ index 0000000..3eae3a1
 diff --git a/go.mod b/go.mod
 new file mode 100644
 index 0000000..45b316f
---- /dev/null
-+++ b/go.mod
-@@ -0,0 +1,18 @@
-+module github.com/viovy/vigo-mcp
-+
-+go 1.26
-+
 ... [diff hunks capped to single-read <=750-line ceiling; use <=3 surgical reads if needed]
 
 ## 4. 1-Hop AST/Symbol Caller, Callee & Interface Definitions

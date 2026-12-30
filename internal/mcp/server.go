@@ -152,7 +152,7 @@ func (g *Gateway) executeTool(
 	res, err := invoke(ctx, meta)
 	if err != nil {
 		status := res.StatusCode
-		var apiErr *client.APIError
+		var apiErr *client.VigoStatusError
 		if errors.As(err, &apiErr) {
 			status = apiErr.StatusCode
 		}

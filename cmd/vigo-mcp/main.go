@@ -79,7 +79,7 @@ func buildGateway(cfg config.Config) (*mcpserver.Gateway, func(), error) {
 }
 
 func runHTTP() error {
-	cfg := config.LoadFromEnv()
+	cfg := config.LoadConfig()
 	gw, cleanup, err := buildGateway(cfg)
 	if err != nil {
 		return err
@@ -128,7 +128,7 @@ func runStdio() error {
 	if err == nil && fi.Mode()&os.ModeCharDevice != 0 {
 		return errors.New("refusing to start MCP stdio on an interactive terminal; use 'vigo-mcp serve' or pipe stdin from an MCP client")
 	}
-	cfg := config.LoadFromEnv()
+	cfg := config.LoadConfig()
 	gw, cleanup, err := buildGateway(cfg)
 	if err != nil {
 		return err

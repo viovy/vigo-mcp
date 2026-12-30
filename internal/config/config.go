@@ -41,8 +41,9 @@ type Config struct {
 	ProhibitedStaticAPITok  bool
 }
 
-// LoadFromEnv parses configuration from environment variables using safe defaults.
-func LoadFromEnv() Config {
+// LoadConfig parses vigo-mcp gateway configuration from environment variables.
+// Kept standalone to preserve ADR-0222 zero-Redis/zero-iazio-core dependency scope.
+func LoadConfig() Config {
 	maxBytes := DefaultMaxResponseBytes
 	if raw := strings.TrimSpace(os.Getenv("VIGO_MCP_MAX_RESPONSE_BYTES")); raw != "" {
 		if parsed, err := strconv.Atoi(raw); err == nil && parsed > 0 {
