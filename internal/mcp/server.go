@@ -30,11 +30,13 @@ const (
 	errInvalidPlanHash  = "plan_hash must be a 64-character lowercase hexadecimal SHA-256 digest"
 	errMissingIdemKey   = "idempotency_key is required for mutating operations"
 	errMissingApproval  = "approval_token is required for Tier 3 operations"
-	errMissingClusterID = "cluster_id is required"
-	errMissingFedID     = "federation_id is required"
-	errMissingQuery     = "query is required"
-	errMissingAction    = "action is required"
-	fieldError          = "error"
+	errMissingClusterID   = "cluster_id is required"
+	errMissingFedID       = "federation_id is required"
+	errMissingExtensionID = "extension_id is required"
+	errMissingQuery       = "query is required"
+	errMissingAction      = "action is required"
+	errMissingActionID    = "action_id is required"
+	fieldError            = "error"
 	fieldTool           = "tool"
 	maxAuditErrorBytes  = 4096
 )
@@ -59,7 +61,7 @@ type Gateway struct {
 	FallbackPrincipal *auth.Principal
 }
 
-// NewServer constructs an MCP server with all 12 tiered ViGo tools registered.
+// NewServer constructs an MCP server with all 17 tiered ViGo tools registered.
 func (g *Gateway) NewServer() *mcp.Server {
 	if g.Metrics == nil {
 		g.Metrics = &Metrics{}

@@ -2,6 +2,7 @@ package mcpserver
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -14,9 +15,12 @@ import (
 const (
 	fieldClusterID      = "cluster_id"
 	fieldAction         = "action"
+	fieldActionID       = "action_id"
+	fieldParameters     = "parameters"
 	fieldLayer          = "layer"
 	fieldPlanHash       = "plan_hash"
 	fieldIdempotencyKey = "idempotency_key"
+	fieldDryRun         = "dry_run"
 )
 
 // CommonArgs holds optional tenant and audit correlation metadata shared by tools.
@@ -101,9 +105,36 @@ type FailoverFederationArgs struct {
 	ApprovalToken  string `json:"approval_token" jsonschema:"Single-use HMAC-signed human approval signature."`
 }
 
+// ExtensionRefArgs identifies a registered ViGo AppPlugin v2 extension.
+type ExtensionRefArgs struct {
+	CommonArgs
+	ExtensionID string `json:"extension_id" jsonschema:"Target extension or AppPlugin v2 identifier."`
+}
+
+// PlanExtensionActionArgs requests a dry-run AppPlugin v2 action plan and plan_hash.
+type PlanExtensionActionArgs struct {
+	CommonArgs
+	ExtensionID string         `json:"extension_id" jsonschema:"Target extension or AppPlugin v2 identifier."`
+	ActionID    string         `json:"action_id" jsonschema:"Extension action identifier to plan."`
+	Parameters  map[string]any `json:"parameters,omitempty" jsonschema:"Optional action parameters."`
+}
+
+// ExecuteExtensionActionArgs executes a Tier 2/3 plan-hash-bound AppPlugin v2 remediation action.
+type ExecuteExtensionActionArgs struct {
+	CommonArgs
+	ExtensionID    string         `json:"extension_id" jsonschema:"Target extension or AppPlugin v2 identifier."`
+	ActionID       string         `json:"action_id" jsonschema:"Extension action identifier to execute."`
+	Tier           int            `json:"tier,omitempty" jsonschema:"Optional execution tier (>=3 enforces vigo:admin and approval_token)."`
+	Parameters     map[string]any `json:"parameters,omitempty" jsonschema:"Optional action parameters."`
+	PlanHash       string         `json:"plan_hash" jsonschema:"64-char lowercase hex SHA-256 plan_hash returned by vigo_extension_plan."`
+	IdempotencyKey string         `json:"idempotency_key" jsonschema:"Unique idempotency key preventing duplicate mutations."`
+	ApprovalToken  string         `json:"approval_token,omitempty" jsonschema:"Single-use HMAC-signed human approval signature (required for Tier 3)."`
+}
+
 func (g *Gateway) registerTools(srv *mcp.Server) {
 	g.registerReadTools(srv)
 	g.registerMutateTools(srv)
+	g.registerExtensionTools(srv)
 }
 
 func (g *Gateway) registerReadTools(srv *mcp.Server) {
@@ -168,6 +199,18 @@ func (g *Gateway) registerMutateTools(srv *mcp.Server) {
 		Name:        "vigo_failover_federation",
 		Description: "Tier 3 (vigo:admin): Trigger federation failover (requires approval_token and idempotency_key).",
 	}, g.handleFailoverFederation)
+}
+
+func addMCPTool[In any](srv *mcp.Server, name, desc string, handler mcp.ToolHandlerFor[In, any]) {
+	mcp.AddTool(srv, &mcp.Tool{Name: name, Description: desc}, handler)
+}
+
+func (g *Gateway) registerExtensionTools(srv *mcp.Server) {
+	addMCPTool(srv, "vigo_extension_list", "Tier 0 (vigo:read): List registered platform extensions and AppPlugin v2 plugins.", g.handleExtensionList)
+	addMCPTool(srv, "vigo_extension_report", "Tier 0 (vigo:read): Collect a clamped audit and health report for an AppPlugin v2 extension.", g.handleExtensionReport)
+	addMCPTool(srv, "vigo_extension_plan", "Tier 1 (vigo:plan): Run a dry-run AppPlugin v2 action plan and return its SHA-256 plan_hash.", g.handleExtensionPlan)
+	addMCPTool(srv, "vigo_extension_execute", "Tier 2/3 (vigo:operate or vigo:admin): Execute a plan-hash-bound AppPlugin v2 action.", g.handleExtensionExecute)
+	addMCPTool(srv, "vigo_extension_outcomes", "Tier 0 (vigo:read): List clamped remediation outcome history and promotion candidates for an extension.", g.handleExtensionOutcomes)
 }
 
 func (g *Gateway) handleTopologyGet(ctx context.Context, _ *mcp.CallToolRequest, args CommonArgs) (*mcp.CallToolResult, any, error) {
@@ -239,7 +282,7 @@ func (g *Gateway) handlePlanCluster(ctx context.Context, _ *mcp.CallToolRequest,
 		}
 		payload[fieldClusterID] = strings.TrimSpace(args.ClusterID)
 		payload[fieldAction] = strings.TrimSpace(args.Action)
-		payload["dry_run"] = true
+		payload[fieldDryRun] = true
 		if args.Layer != "" {
 			payload[fieldLayer] = strings.TrimSpace(args.Layer)
 		}
@@ -415,4 +458,149 @@ func (g *Gateway) handleFailoverFederation(ctx context.Context, _ *mcp.CallToolR
 		}
 		return g.Client.FailoverFederation(c, args.FederationID, payload, meta)
 	})
+}
+
+func validateExtensionID(id string) error {
+	if strings.TrimSpace(id) == "" {
+		return errors.New(errMissingExtensionID)
+	}
+	return client.ValidateResourceID(id)
+}
+
+func (g *Gateway) handleExtensionList(ctx context.Context, _ *mcp.CallToolRequest, args CommonArgs) (*mcp.CallToolResult, any, error) {
+	spec := callSpec{Tool: "vigo_extension_list", Tier: tierRead, RequiredScope: auth.ScopeRead, TenantOverride: args.TenantID, StoryID: args.StoryID, JobID: args.JobID}
+	return g.executeTool(ctx, spec, g.Client.ListExtensions)
+}
+
+func (g *Gateway) executeExtensionRead(
+	ctx context.Context,
+	toolName string,
+	args ExtensionRefArgs,
+	call func(context.Context, string, client.CallMeta) (client.Response, error),
+) (*mcp.CallToolResult, any, error) {
+	spec := callSpec{Tool: toolName, Tier: tierRead, RequiredScope: auth.ScopeRead, TenantOverride: args.TenantID, ResourceID: args.ExtensionID, StoryID: args.StoryID, JobID: args.JobID}
+	return g.executeTool(ctx, spec, func(c context.Context, meta client.CallMeta) (client.Response, error) {
+		if err := validateExtensionID(args.ExtensionID); err != nil {
+			return client.Response{StatusCode: http.StatusBadRequest}, err
+		}
+		return call(c, args.ExtensionID, meta)
+	})
+}
+
+func (g *Gateway) handleExtensionReport(ctx context.Context, _ *mcp.CallToolRequest, args ExtensionRefArgs) (*mcp.CallToolResult, any, error) {
+	return g.executeExtensionRead(ctx, "vigo_extension_report", args, g.Client.GetExtensionReport)
+}
+
+func (g *Gateway) handleExtensionPlan(ctx context.Context, _ *mcp.CallToolRequest, args PlanExtensionActionArgs) (*mcp.CallToolResult, any, error) {
+	spec := callSpec{Tool: "vigo_extension_plan", Tier: tierPlan, RequiredScope: auth.ScopePlan, TenantOverride: args.TenantID, ResourceID: args.ExtensionID, StoryID: args.StoryID, JobID: args.JobID}
+	return g.executeTool(ctx, spec, func(c context.Context, meta client.CallMeta) (client.Response, error) {
+		if err := validateExtensionID(args.ExtensionID); err != nil {
+			return client.Response{StatusCode: http.StatusBadRequest}, err
+		}
+		if strings.TrimSpace(args.ActionID) == "" {
+			return client.Response{StatusCode: http.StatusBadRequest}, errors.New(errMissingActionID)
+		}
+		payload := map[string]any{
+			fieldActionID: strings.TrimSpace(args.ActionID),
+			fieldDryRun:   true,
+		}
+		if len(args.Parameters) > 0 {
+			payload[fieldParameters] = args.Parameters
+		}
+		return g.Client.PlanExtensionAction(c, args.ExtensionID, payload, meta)
+	})
+}
+
+// deriveExtensionActionTier fetches the authoritative extension descriptor from vigo-api
+// and fails closed to tierAdmin if lookup fails or the extension/action cannot be resolved.
+func (g *Gateway) deriveExtensionActionTier(ctx context.Context, meta client.CallMeta, extensionID, actionID string) int {
+	res, err := g.Client.ListExtensions(ctx, meta)
+	if err != nil {
+		return tierAdmin
+	}
+	var exts []struct {
+		ID      string `json:"id"`
+		Actions []struct {
+			ID              string `json:"id"`
+			Tier            int    `json:"tier"`
+			ConfirmRequired bool   `json:"confirm_required"`
+		} `json:"actions"`
+	}
+	if err := json.Unmarshal(res.Body, &exts); err != nil {
+		return tierAdmin
+	}
+	targetExt := strings.TrimSpace(extensionID)
+	targetAct := strings.TrimSpace(actionID)
+	for _, ex := range exts {
+		if ex.ID != targetExt {
+			continue
+		}
+		for _, act := range ex.Actions {
+			if act.ID != targetAct {
+				continue
+			}
+			if act.Tier >= tierAdmin || act.ConfirmRequired {
+				return tierAdmin
+			}
+			return tierOperate
+		}
+	}
+	return tierAdmin
+}
+
+func (g *Gateway) handleExtensionExecute(ctx context.Context, _ *mcp.CallToolRequest, args ExecuteExtensionActionArgs) (*mcp.CallToolResult, any, error) {
+	// Fail closed: start at tierAdmin and only relax to tierOperate when the authoritative descriptor confirms it.
+	tier := tierAdmin
+	if p, err := g.resolvePrincipal(ctx); err == nil {
+		if validateExtensionID(args.ExtensionID) == nil && strings.TrimSpace(args.ActionID) != "" {
+			meta := client.CallMeta{Principal: p, Traceparent: auth.TraceparentFromContext(ctx)}
+			tier = g.deriveExtensionActionTier(ctx, meta, args.ExtensionID, args.ActionID)
+		}
+	}
+	if args.Tier > tier {
+		tier = args.Tier
+	}
+	scope := auth.ScopeOperate
+	requireApprove := false
+	if tier >= tierAdmin {
+		tier = tierAdmin
+		scope = auth.ScopeAdmin
+		requireApprove = true
+	}
+	spec := callSpec{
+		Tool:           "vigo_extension_execute",
+		Tier:           tier,
+		RequiredScope:  scope,
+		TenantOverride: args.TenantID,
+		ResourceID:     args.ExtensionID,
+		PlanHash:       args.PlanHash,
+		IdempotencyKey: args.IdempotencyKey,
+		ApprovalValue:  args.ApprovalToken,
+		StoryID:        args.StoryID,
+		JobID:          args.JobID,
+		RequirePlan:    true,
+		RequireIdem:    true,
+		RequireApprove: requireApprove,
+	}
+	return g.executeTool(ctx, spec, func(c context.Context, meta client.CallMeta) (client.Response, error) {
+		if err := validateExtensionID(args.ExtensionID); err != nil {
+			return client.Response{StatusCode: http.StatusBadRequest}, err
+		}
+		if strings.TrimSpace(args.ActionID) == "" {
+			return client.Response{StatusCode: http.StatusBadRequest}, errors.New(errMissingActionID)
+		}
+		payload := map[string]any{
+			fieldActionID:       strings.TrimSpace(args.ActionID),
+			fieldPlanHash:       strings.TrimSpace(args.PlanHash),
+			fieldIdempotencyKey: strings.TrimSpace(args.IdempotencyKey),
+		}
+		if len(args.Parameters) > 0 {
+			payload[fieldParameters] = args.Parameters
+		}
+		return g.Client.ExecuteExtensionAction(c, args.ExtensionID, payload, meta)
+	})
+}
+
+func (g *Gateway) handleExtensionOutcomes(ctx context.Context, _ *mcp.CallToolRequest, args ExtensionRefArgs) (*mcp.CallToolResult, any, error) {
+	return g.executeExtensionRead(ctx, "vigo_extension_outcomes", args, g.Client.ListExtensionOutcomes)
 }

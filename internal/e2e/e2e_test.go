@@ -164,6 +164,20 @@ func newFixture(t *testing.T) *mockFixture {
 				return
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"status": "failover_accepted"})
+		case r.URL.Path == "/api/v1/extensions" && r.Method == http.MethodGet:
+			_, _ = w.Write([]byte(`[{"id":"postgresql","actions":[{"id":"vacuum-analyze","tier":2},{"id":"rotate-jwk","tier":3,"confirm_required":true}]},{"id":"hydra","actions":[{"id":"rotate-jwk","tier":3,"confirm_required":true}]}]`))
+		case r.URL.Path == "/api/v1/extensions/postgresql/report":
+			_, _ = w.Write([]byte(`{"extension_id":"postgresql","blob":"` + strings.Repeat("z", 4000) + `"}`))
+		case r.URL.Path == "/api/v1/extensions/postgresql/plan":
+			_ = json.NewEncoder(w).Encode(map[string]any{"plan_hash": validPlanHash, "tier": 2})
+		case r.URL.Path == "/api/v1/extensions/postgresql/actions":
+			if r.Header.Get(auth.PlanHashHeaderName) != validPlanHash || r.Header.Get(auth.IdempotencyHeaderName) == "" {
+				http.Error(w, "plan hash or idempotency missing", http.StatusPreconditionRequired)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"status": "COMPLETED", "plan_hash": validPlanHash})
+		case r.URL.Path == "/api/v1/extensions/postgresql/outcomes":
+			_, _ = w.Write([]byte(`{"extension_id":"postgresql","outcomes":[{"action_id":"vacuum-analyze","status":"SUCCESS"}]}`))
 		default:
 			http.NotFound(w, r)
 		}
@@ -367,5 +381,46 @@ func TestE2ETenancyApprovalsClampingAndAudit(t *testing.T) {
 	}
 	if !sawAllow || !sawDeny || !sawClamped {
 		t.Fatalf("audit incomplete: sawAllow=%v sawDeny=%v sawClamped=%v lines=%d", sawAllow, sawDeny, sawClamped, len(lines))
+	}
+}
+
+func TestE2EExtensionToolsAndTierEnforcement(t *testing.T) {
+	f := newFixture(t)
+	planHash := strings.Repeat("c", 64)
+	readerA := connectSession(t, f.gwSrv.URL, "tok-tenant-a-read", "00-1111-2222-01")
+	opsA := connectSession(t, f.gwSrv.URL, "tok-tenant-a-ops", "00-3333-4444-01")
+	adminA := connectSession(t, f.gwSrv.URL, "tok-tenant-a-admin", "00-5555-6666-01")
+
+	toolsRes, err := readerA.ListTools(context.Background(), nil)
+	if err != nil || len(toolsRes.Tools) != 17 {
+		t.Fatalf("expected 17 registered MCP tools, got %d err=%v", len(toolsRes.Tools), err)
+	}
+	if txt, isErr := callText(t, readerA, "vigo_extension_list", map[string]any{}); isErr || !strings.Contains(txt, "postgresql") {
+		t.Fatalf("vigo_extension_list failed: err=%v body=%s", isErr, txt)
+	}
+	repTxt, isErr := callText(t, readerA, "vigo_extension_report", map[string]any{"extension_id": "postgresql"})
+	if isErr || len(repTxt) > 1024 {
+		t.Fatalf("expected clamped extension report <=1024 bytes, err=%v len=%d", isErr, len(repTxt))
+	}
+	if txt, isErr := callText(t, readerA, "vigo_extension_plan", map[string]any{"extension_id": "postgresql", "action_id": "vacuum-analyze"}); isErr || !strings.Contains(txt, planHash) {
+		t.Fatalf("vigo_extension_plan failed: err=%v body=%s", isErr, txt)
+	}
+	if _, isErr := callText(t, opsA, "vigo_extension_execute", map[string]any{"extension_id": "postgresql", "action_id": "vacuum-analyze", "plan_hash": planHash, "idempotency_key": "ext-1"}); isErr {
+		t.Fatal("expected Tier 2 vigo_extension_execute success")
+	}
+	if _, isErr := callText(t, opsA, "vigo_extension_execute", map[string]any{"extension_id": "postgresql", "action_id": "rotate-jwk", "plan_hash": planHash, "idempotency_key": "ext-omitted", "approval_token": "sig"}); !isErr {
+		t.Fatal("expected ops scope denied for Tier 3 vigo_extension_execute when tier is omitted")
+	}
+	if _, isErr := callText(t, opsA, "vigo_extension_execute", map[string]any{"extension_id": "postgresql", "action_id": "rotate-jwk", "tier": 3, "plan_hash": planHash, "idempotency_key": "ext-2", "approval_token": "sig"}); !isErr {
+		t.Fatal("expected ops scope denied for Tier 3 vigo_extension_execute")
+	}
+	if _, isErr := callText(t, adminA, "vigo_extension_execute", map[string]any{"extension_id": "postgresql", "action_id": "rotate-jwk", "tier": 3, "plan_hash": planHash, "idempotency_key": "ext-3", "approval_token": "hmac.ok"}); isErr {
+		t.Fatal("expected admin Tier 3 vigo_extension_execute success")
+	}
+	if txt, isErr := callText(t, readerA, "vigo_extension_outcomes", map[string]any{"extension_id": "postgresql"}); isErr || !strings.Contains(txt, "vacuum-analyze") {
+		t.Fatalf("vigo_extension_outcomes failed: err=%v body=%s", isErr, txt)
+	}
+	if _, isErr := callText(t, readerA, "vigo_extension_report", map[string]any{"extension_id": "../secret"}); !isErr {
+		t.Fatal("expected path traversal denial on vigo_extension_report")
 	}
 }

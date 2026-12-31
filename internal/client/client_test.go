@@ -147,3 +147,56 @@ func TestValidateResourceIDAndErrorTruncation(t *testing.T) {
 		t.Fatalf("expected truncated error body <= %d bytes, got len=%d", maxErrorBodyBytes, len(apiErr.Body))
 	}
 }
+
+func TestExtensionClientEndpointsAndTraversal(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set(headerContentType, contentTypeJSON)
+		switch r.URL.Path {
+		case pathExtensions:
+			_, _ = w.Write([]byte(`[{"id":"postgresql"}]`))
+		case pathExtensions + "/postgresql/report":
+			_, _ = w.Write([]byte(`{"extension_id":"postgresql","status":"WARNING"}`))
+		case pathExtensions + "/postgresql/plan":
+			_, _ = w.Write([]byte(`{"plan_hash":"` + strings.Repeat("d", 64) + `"}`))
+		case pathExtensions + "/postgresql/actions":
+			_, _ = w.Write([]byte(`{"status":"COMPLETED"}`))
+		case pathExtensions + "/postgresql/outcomes":
+			_, _ = w.Write([]byte(`{"extension_id":"postgresql","outcomes":[]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	c := New(srv.URL, srv.Client())
+	meta := CallMeta{Principal: auth.Principal{TenantID: "t-a", RawBearer: "tok-1"}}
+	ctx := context.Background()
+
+	if _, err := c.ListExtensions(ctx, meta); err != nil {
+		t.Fatalf("ListExtensions: %v", err)
+	}
+	if _, err := c.GetExtensionReport(ctx, "postgresql", meta); err != nil {
+		t.Fatalf("GetExtensionReport: %v", err)
+	}
+	if _, err := c.PlanExtensionAction(ctx, "postgresql", map[string]any{"action_id": "vacuum-analyze"}, meta); err != nil {
+		t.Fatalf("PlanExtensionAction: %v", err)
+	}
+	if _, err := c.ExecuteExtensionAction(ctx, "postgresql", map[string]any{"action_id": "vacuum-analyze"}, meta); err != nil {
+		t.Fatalf("ExecuteExtensionAction: %v", err)
+	}
+	if _, err := c.ListExtensionOutcomes(ctx, "postgresql", meta); err != nil {
+		t.Fatalf("ListExtensionOutcomes: %v", err)
+	}
+	if _, err := c.GetExtensionReport(ctx, "../secret", meta); err == nil {
+		t.Fatal("expected traversal rejection in GetExtensionReport")
+	}
+	if _, err := c.PlanExtensionAction(ctx, "..", nil, meta); err == nil {
+		t.Fatal("expected traversal rejection in PlanExtensionAction")
+	}
+	if _, err := c.ExecuteExtensionAction(ctx, "a/b", nil, meta); err == nil {
+		t.Fatal("expected traversal rejection in ExecuteExtensionAction")
+	}
+	if _, err := c.ListExtensionOutcomes(ctx, ".", meta); err == nil {
+		t.Fatal("expected traversal rejection in ListExtensionOutcomes")
+	}
+}
