@@ -2,6 +2,7 @@ package mcpserver
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -510,11 +511,58 @@ func (g *Gateway) handleExtensionPlan(ctx context.Context, _ *mcp.CallToolReques
 	})
 }
 
+// deriveExtensionActionTier fetches the authoritative extension descriptor from vigo-api
+// and fails closed to tierAdmin if lookup fails or the extension/action cannot be resolved.
+func (g *Gateway) deriveExtensionActionTier(ctx context.Context, meta client.CallMeta, extensionID, actionID string) int {
+	res, err := g.Client.ListExtensions(ctx, meta)
+	if err != nil {
+		return tierAdmin
+	}
+	var exts []struct {
+		ID      string `json:"id"`
+		Actions []struct {
+			ID              string `json:"id"`
+			Tier            int    `json:"tier"`
+			ConfirmRequired bool   `json:"confirm_required"`
+		} `json:"actions"`
+	}
+	if err := json.Unmarshal(res.Body, &exts); err != nil {
+		return tierAdmin
+	}
+	targetExt := strings.TrimSpace(extensionID)
+	targetAct := strings.TrimSpace(actionID)
+	for _, ex := range exts {
+		if ex.ID != targetExt {
+			continue
+		}
+		for _, act := range ex.Actions {
+			if act.ID != targetAct {
+				continue
+			}
+			if act.Tier >= tierAdmin || act.ConfirmRequired {
+				return tierAdmin
+			}
+			return tierOperate
+		}
+	}
+	return tierAdmin
+}
+
 func (g *Gateway) handleExtensionExecute(ctx context.Context, _ *mcp.CallToolRequest, args ExecuteExtensionActionArgs) (*mcp.CallToolResult, any, error) {
-	tier := tierOperate
+	// Fail closed: start at tierAdmin and only relax to tierOperate when the authoritative descriptor confirms it.
+	tier := tierAdmin
+	if p, err := g.resolvePrincipal(ctx); err == nil {
+		if validateExtensionID(args.ExtensionID) == nil && strings.TrimSpace(args.ActionID) != "" {
+			meta := client.CallMeta{Principal: p, Traceparent: auth.TraceparentFromContext(ctx)}
+			tier = g.deriveExtensionActionTier(ctx, meta, args.ExtensionID, args.ActionID)
+		}
+	}
+	if args.Tier > tier {
+		tier = args.Tier
+	}
 	scope := auth.ScopeOperate
 	requireApprove := false
-	if args.Tier >= tierAdmin {
+	if tier >= tierAdmin {
 		tier = tierAdmin
 		scope = auth.ScopeAdmin
 		requireApprove = true

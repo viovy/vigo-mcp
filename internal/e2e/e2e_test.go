@@ -165,7 +165,7 @@ func newFixture(t *testing.T) *mockFixture {
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"status": "failover_accepted"})
 		case r.URL.Path == "/api/v1/extensions" && r.Method == http.MethodGet:
-			_, _ = w.Write([]byte(`[{"id":"postgresql"},{"id":"hydra"}]`))
+			_, _ = w.Write([]byte(`[{"id":"postgresql","actions":[{"id":"vacuum-analyze","tier":2},{"id":"rotate-jwk","tier":3,"confirm_required":true}]},{"id":"hydra","actions":[{"id":"rotate-jwk","tier":3,"confirm_required":true}]}]`))
 		case r.URL.Path == "/api/v1/extensions/postgresql/report":
 			_, _ = w.Write([]byte(`{"extension_id":"postgresql","blob":"` + strings.Repeat("z", 4000) + `"}`))
 		case r.URL.Path == "/api/v1/extensions/postgresql/plan":
@@ -407,6 +407,9 @@ func TestE2EExtensionToolsAndTierEnforcement(t *testing.T) {
 	}
 	if _, isErr := callText(t, opsA, "vigo_extension_execute", map[string]any{"extension_id": "postgresql", "action_id": "vacuum-analyze", "plan_hash": planHash, "idempotency_key": "ext-1"}); isErr {
 		t.Fatal("expected Tier 2 vigo_extension_execute success")
+	}
+	if _, isErr := callText(t, opsA, "vigo_extension_execute", map[string]any{"extension_id": "postgresql", "action_id": "rotate-jwk", "plan_hash": planHash, "idempotency_key": "ext-omitted", "approval_token": "sig"}); !isErr {
+		t.Fatal("expected ops scope denied for Tier 3 vigo_extension_execute when tier is omitted")
 	}
 	if _, isErr := callText(t, opsA, "vigo_extension_execute", map[string]any{"extension_id": "postgresql", "action_id": "rotate-jwk", "tier": 3, "plan_hash": planHash, "idempotency_key": "ext-2", "approval_token": "sig"}); !isErr {
 		t.Fatal("expected ops scope denied for Tier 3 vigo_extension_execute")

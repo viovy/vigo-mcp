@@ -252,7 +252,7 @@ func TestExtensionToolHandlersAndTiers(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/api/v1/extensions":
-			_, _ = w.Write([]byte(`[{"id":"postgresql"}]`))
+			_, _ = w.Write([]byte(`[{"id":"postgresql","actions":[{"id":"vacuum-analyze","tier":2},{"id":"rotate-jwk","tier":3,"confirm_required":true}]},{"id":"hydra","actions":[{"id":"rotate-jwk","tier":3,"confirm_required":true}]}]`))
 		case "/api/v1/extensions/postgresql/report":
 			_, _ = w.Write([]byte(`{"extension_id":"postgresql","status":"WARNING"}`))
 		case "/api/v1/extensions/postgresql/plan":
@@ -318,6 +318,15 @@ func assertExtensionExecTiers(t *testing.T, gw *Gateway, opsCtx, adminCtx contex
 	}
 	if r, _, _ := gw.handleExtensionExecute(opsCtx, nil, ExecuteExtensionActionArgs{ExtensionID: "postgresql", ActionID: "vacuum-analyze", PlanHash: "bad", IdempotencyKey: "ek-2"}); !r.IsError {
 		t.Fatal("expected invalid plan_hash rejection")
+	}
+	if r, _, _ := gw.handleExtensionExecute(opsCtx, nil, ExecuteExtensionActionArgs{ExtensionID: "hydra", ActionID: "rotate-jwk", PlanHash: planHash, IdempotencyKey: "ek-omitted-tier", ApprovalToken: "sig"}); !r.IsError {
+		t.Fatal("expected ops scope denied on Tier 3 action even when tier is omitted")
+	}
+	if r, _, _ := gw.handleExtensionExecute(opsCtx, nil, ExecuteExtensionActionArgs{ExtensionID: "postgresql", ActionID: "unknown-act", PlanHash: planHash, IdempotencyKey: "ek-unknown"}); !r.IsError {
+		t.Fatal("expected unknown extension action to fail closed to Tier 3 and deny ops scope")
+	}
+	if r, _, _ := gw.handleExtensionExecute(adminCtx, nil, ExecuteExtensionActionArgs{ExtensionID: "hydra", ActionID: "rotate-jwk", PlanHash: planHash, IdempotencyKey: "ek-admin-no-tok"}); !r.IsError {
+		t.Fatal("expected missing approval_token denied on Tier 3 action even when tier is omitted")
 	}
 	if r, _, _ := gw.handleExtensionExecute(opsCtx, nil, ExecuteExtensionActionArgs{ExtensionID: "hydra", ActionID: "rotate-jwk", Tier: 3, PlanHash: planHash, IdempotencyKey: "ek-3", ApprovalToken: "sig"}); !r.IsError {
 		t.Fatal("expected ops scope denied on Tier 3 extension execute")
