@@ -79,6 +79,26 @@ func TestValidate(t *testing.T) {
 			},
 			wantErr: true,
 		},
+		{
+			name: "allows https findings webhook URL",
+			cfg: Config{
+				VigoAPIURL:            "https://tian.go.ro/vigo",
+				OAuthClientID:         DefaultOAuthClientID,
+				MaxResponseBytes:      DefaultMaxResponseBytes,
+				FindingsWebhookURL:    "https://tian.go.ro/iazio/api/v1/webhooks/vigo-events",
+				FindingsWebhookSecret: "secret",
+			},
+		},
+		{
+			name: "rejects insecure findings webhook URL when disallowed",
+			cfg: Config{
+				VigoAPIURL:         "https://tian.go.ro/vigo",
+				OAuthClientID:      DefaultOAuthClientID,
+				MaxResponseBytes:   DefaultMaxResponseBytes,
+				FindingsWebhookURL: "http://192.168.0.10:8080/api/v1/webhooks/vigo-events",
+			},
+			wantErr: true,
+		},
 	}
 
 	for _, tc := range tests {
@@ -97,6 +117,8 @@ func TestLoadConfigDefaultsAndOverrides(t *testing.T) {
 	t.Setenv("VIGO_MCP_BASE_PATH", "vigo-mcp/")
 	t.Setenv("OAUTH_CLIENT_ID", "")
 	t.Setenv("VIGO_MCP_MAX_RESPONSE_BYTES", "4096")
+	t.Setenv(FindingsWebhookURLEnv, "https://tian.go.ro/iazio/api/v1/webhooks/vigo-events/")
+	t.Setenv(CloudEventsSecretEnv, "shared-secret")
 	t.Setenv(ProhibitedStaticAuthEnv, "")
 
 	cfg := LoadConfig()
@@ -114,6 +136,9 @@ func TestLoadConfigDefaultsAndOverrides(t *testing.T) {
 	}
 	if cfg.MaxResponseBytes != 4096 {
 		t.Fatalf("unexpected MaxResponseBytes: %d", cfg.MaxResponseBytes)
+	}
+	if cfg.FindingsWebhookURL != "https://tian.go.ro/iazio/api/v1/webhooks/vigo-events" || cfg.FindingsWebhookSecret != "shared-secret" {
+		t.Fatalf("unexpected findings config: url=%q secret=%q", cfg.FindingsWebhookURL, cfg.FindingsWebhookSecret)
 	}
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("expected valid config, got %v", err)

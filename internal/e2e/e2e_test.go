@@ -392,8 +392,17 @@ func TestE2EExtensionToolsAndTierEnforcement(t *testing.T) {
 	adminA := connectSession(t, f.gwSrv.URL, "tok-tenant-a-admin", "00-5555-6666-01")
 
 	toolsRes, err := readerA.ListTools(context.Background(), nil)
-	if err != nil || len(toolsRes.Tools) != 17 {
-		t.Fatalf("expected 17 registered MCP tools, got %d err=%v", len(toolsRes.Tools), err)
+	if err != nil || len(toolsRes.Tools) != 18 {
+		t.Fatalf("expected 18 registered MCP tools, got %d err=%v", len(toolsRes.Tools), err)
+	}
+	hasFindingTool := false
+	for _, tool := range toolsRes.Tools {
+		if tool.Name == "vigo_finding_report" {
+			hasFindingTool = true
+		}
+	}
+	if !hasFindingTool {
+		t.Fatal("expected vigo_finding_report tool registered")
 	}
 	if txt, isErr := callText(t, readerA, "vigo_extension_list", map[string]any{}); isErr || !strings.Contains(txt, "postgresql") {
 		t.Fatalf("vigo_extension_list failed: err=%v body=%s", isErr, txt)
@@ -422,5 +431,57 @@ func TestE2EExtensionToolsAndTierEnforcement(t *testing.T) {
 	}
 	if _, isErr := callText(t, readerA, "vigo_extension_report", map[string]any{"extension_id": "../secret"}); !isErr {
 		t.Fatal("expected path traversal denial on vigo_extension_report")
+	}
+}
+
+func TestE2EFindingReportBridgeToFactoryWebhook(t *testing.T) {
+	f := newFixture(t)
+	const secret = "e2e-vigo-findings-secret"
+	var gotEvent client.CloudEvent
+	var gotSig string
+	hook := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		gotSig = r.Header.Get("X-Vigo-Signature-256")
+		if gotSig != client.SignCloudEventBody(raw, []byte(secret)) {
+			t.Errorf("invalid cloudevent signature: %q", gotSig)
+		}
+		if err := json.Unmarshal(raw, &gotEvent); err != nil {
+			t.Errorf("decode cloudevent: %v", err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"status":"ok","incident_id":"inc_e2e_1"}`))
+	}))
+	t.Cleanup(hook.Close)
+	f.gw.Client.FindingsWebhookURL = hook.URL
+	f.gw.Client.FindingsWebhookSecret = secret
+
+	readerA := connectSession(t, f.gwSrv.URL, "tok-tenant-a-read", "00-1111-2222-01")
+	opsA := connectSession(t, f.gwSrv.URL, "tok-tenant-a-ops", "00-3333-4444-01")
+	if _, isErr := callText(t, readerA, "vigo_finding_report", map[string]any{"summary": "denied"}); !isErr {
+		t.Fatal("expected read-only token denied vigo_finding_report")
+	}
+	txt, isErr := callText(t, opsA, "vigo_finding_report", map[string]any{
+		"summary":         "node saturation detected via vigo-mcp",
+		"finding_type":    "monitoring.finding",
+		"idempotency_key": "e2e-finding-1",
+		"cluster_id":      "cluster-tenant-a",
+		"severity":        "warning",
+		"error_code":      "monitoring.node_saturation",
+		"service":         "vigo-mcp",
+		"submodule":       "vigo-mcp",
+		"story_id":        "STORY-VIGO-0900",
+	})
+	if isErr || !strings.Contains(txt, "inc_e2e_1") {
+		t.Fatalf("vigo_finding_report failed: err=%v body=%s", isErr, txt)
+	}
+	if gotEvent.Source != "urn:viovy:vigo-mcp" || gotEvent.Type != "io.viovy.vigo.finding.reported" || gotEvent.TenantID != "tenant-a" {
+		t.Fatalf("unexpected cloudevent envelope: %+v", gotEvent)
+	}
+	if gotEvent.Data["summary"] != "node saturation detected via vigo-mcp" || gotEvent.Data["submodule"] != "vigo-mcp" {
+		t.Fatalf("unexpected cloudevent data: %+v", gotEvent.Data)
+	}
+	if gotEvent.IdempotencyKey != "e2e-finding-1" {
+		t.Fatalf("unexpected cloudevent idempotencykey: %q", gotEvent.IdempotencyKey)
 	}
 }

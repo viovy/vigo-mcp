@@ -86,10 +86,14 @@ type Response struct {
 	Body       []byte
 }
 
-// Client calls strictly vigo-api /api/v1/* JSON endpoints with zero direct DB/Docker/k8s access.
+// Client calls vigo-api /api/v1/* JSON endpoints with zero direct DB/Docker/k8s access.
+// It additionally emits signed Vigo CloudEvents to the configured iazio factory
+// findings webhook when finding reporting is enabled.
 type Client struct {
-	BaseURL string
-	HTTP    *http.Client
+	BaseURL               string
+	FindingsWebhookURL    string
+	FindingsWebhookSecret string
+	HTTP                  *http.Client
 }
 
 // New constructs a Client bound to the vigo-api base URL.
@@ -120,14 +124,21 @@ func (c *Client) do(ctx context.Context, method, path string, body any, meta Cal
 		return Response{}, fmt.Errorf("build vigo-api request: %w", err)
 	}
 	applyHeaders(req, body != nil, meta)
-	hc := c.HTTP
-	if hc == nil {
-		hc = &http.Client{Timeout: defaultTimeout}
-	}
-	resp, err := hc.Do(req)
+	resp, err := c.httpClient().Do(req)
 	if err != nil {
 		return Response{}, fmt.Errorf("vigo-api request failed: %w", err)
 	}
+	return readVigoResponse(resp)
+}
+
+func (c *Client) httpClient() *http.Client {
+	if c.HTTP != nil {
+		return c.HTTP
+	}
+	return &http.Client{Timeout: defaultTimeout}
+}
+
+func readVigoResponse(resp *http.Response) (Response, error) {
 	defer func() { _ = resp.Body.Close() }()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
 	if err != nil {

@@ -22,23 +22,32 @@ const (
 
 	// ProhibitedStaticAuthEnv is explicitly prohibited as fallback auth for vigo-mcp.
 	ProhibitedStaticAuthEnv = "VIGO_API_TOKEN"
+
+	// FindingsWebhookURLEnv configures the signed Vigo CloudEvents webhook sink
+	// (iazio-harness-api) that receives monitoring findings reported via MCP.
+	FindingsWebhookURLEnv = "VIGO_MCP_FINDINGS_WEBHOOK_URL"
+	// CloudEventsSecretEnv is the shared HMAC-SHA256 secret used to sign
+	// outbound Vigo CloudEvents (same contract as vigo-api).
+	CloudEventsSecretEnv = "VIGO_CLOUDEVENTS_HMAC_SECRET"
 )
 
 // Config holds runtime configuration for the vigo-mcp gateway.
 type Config struct {
-	VigoAPIURL              string
-	HTTPAddr                string
-	BasePath                string
-	HydraAdminURL           string
-	OAuthTokenURL           string
-	OAuthClientID           string
-	OAuthClientSecret       string
-	OAuthResourceURL        string
-	OAuthAuthorizationURL   string
-	MaxResponseBytes        int
-	AuditLogPath            string
-	AllowInsecureHTTP       bool
-	ProhibitedStaticAPITok  bool
+	VigoAPIURL             string
+	HTTPAddr               string
+	BasePath               string
+	HydraAdminURL          string
+	OAuthTokenURL          string
+	OAuthClientID          string
+	OAuthClientSecret      string
+	OAuthResourceURL       string
+	OAuthAuthorizationURL  string
+	MaxResponseBytes       int
+	AuditLogPath           string
+	FindingsWebhookURL     string
+	FindingsWebhookSecret  string
+	AllowInsecureHTTP      bool
+	ProhibitedStaticAPITok bool
 }
 
 // LoadConfig parses vigo-mcp gateway configuration from environment variables.
@@ -74,6 +83,8 @@ func LoadConfig() Config {
 		OAuthAuthorizationURL:  strings.TrimRight(strings.TrimSpace(os.Getenv("OAUTH_AUTHORIZATION_SERVER_URL")), "/"),
 		MaxResponseBytes:       maxBytes,
 		AuditLogPath:           strings.TrimSpace(os.Getenv("VIGO_MCP_AUDIT_LOG_PATH")),
+		FindingsWebhookURL:     strings.TrimRight(strings.TrimSpace(os.Getenv(FindingsWebhookURLEnv)), "/"),
+		FindingsWebhookSecret:  strings.TrimSpace(os.Getenv(CloudEventsSecretEnv)),
 		AllowInsecureHTTP:      strings.EqualFold(strings.TrimSpace(os.Getenv("VIGO_MCP_ALLOW_INSECURE_HTTP")), "true"),
 		ProhibitedStaticAPITok: strings.TrimSpace(os.Getenv(ProhibitedStaticAuthEnv)) != "",
 	}
@@ -92,6 +103,11 @@ func (c Config) Validate() error {
 	}
 	if c.HydraAdminURL != "" {
 		if err := validateURL("HYDRA_ADMIN_URL", c.HydraAdminURL, true); err != nil {
+			return err
+		}
+	}
+	if c.FindingsWebhookURL != "" {
+		if err := validateURL(FindingsWebhookURLEnv, c.FindingsWebhookURL, c.AllowInsecureHTTP); err != nil {
 			return err
 		}
 	}

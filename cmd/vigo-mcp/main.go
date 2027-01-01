@@ -70,8 +70,11 @@ func buildGateway(cfg config.Config) (*mcpserver.Gateway, func(), error) {
 	} else {
 		auditLogger = audit.NewLogger(os.Stderr)
 	}
+	vigoClient := client.New(cfg.VigoAPIURL, nil)
+	vigoClient.FindingsWebhookURL = cfg.FindingsWebhookURL
+	vigoClient.FindingsWebhookSecret = cfg.FindingsWebhookSecret
 	gw := &mcpserver.Gateway{
-		Client:           client.New(cfg.VigoAPIURL, nil),
+		Client:           vigoClient,
 		Audit:            auditLogger,
 		MaxResponseBytes: cfg.MaxResponseBytes,
 		Version:          version,
