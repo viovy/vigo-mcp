@@ -25,11 +25,11 @@ const (
 	tierOperate = 2
 	tierAdmin   = 3
 
-	errMissingPrincipal = "unauthorized: authenticated principal required"
-	errCrossTenant      = "forbidden: requested tenant_id does not match authenticated caller"
-	errInvalidPlanHash  = "plan_hash must be a 64-character lowercase hexadecimal SHA-256 digest"
-	errMissingIdemKey   = "idempotency_key is required for mutating operations"
-	errMissingApproval  = "approval_token is required for Tier 3 operations"
+	errMissingPrincipal   = "unauthorized: authenticated principal required"
+	errCrossTenant        = "forbidden: requested tenant_id does not match authenticated caller"
+	errInvalidPlanHash    = "plan_hash must be a 64-character lowercase hexadecimal SHA-256 digest"
+	errMissingIdemKey     = "idempotency_key is required for mutating operations"
+	errMissingApproval    = "approval_token is required for Tier 3 operations"
 	errMissingClusterID   = "cluster_id is required"
 	errMissingFedID       = "federation_id is required"
 	errMissingExtensionID = "extension_id is required"
@@ -37,8 +37,8 @@ const (
 	errMissingAction      = "action is required"
 	errMissingActionID    = "action_id is required"
 	fieldError            = "error"
-	fieldTool           = "tool"
-	maxAuditErrorBytes  = 4096
+	fieldTool             = "tool"
+	maxAuditErrorBytes    = 4096
 )
 
 var hex64Pattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -53,15 +53,15 @@ type Metrics struct {
 
 // Gateway bundles dependencies shared by Streamable HTTP and stdio MCP servers.
 type Gateway struct {
-	Client           *client.Client
-	Audit            *audit.Logger
-	MaxResponseBytes int
-	Version          string
-	Metrics          *Metrics
+	Client            *client.Client
+	Audit             *audit.Logger
+	MaxResponseBytes  int
+	Version           string
+	Metrics           *Metrics
 	FallbackPrincipal *auth.Principal
 }
 
-// NewServer constructs an MCP server with all 17 tiered ViGo tools registered.
+// NewServer constructs an MCP server with all 18 tiered ViGo tools registered.
 func (g *Gateway) NewServer() *mcp.Server {
 	if g.Metrics == nil {
 		g.Metrics = &Metrics{}
@@ -71,7 +71,7 @@ func (g *Gateway) NewServer() *mcp.Server {
 		ver = "0.1.0"
 	}
 	srv := mcp.NewServer(&mcp.Implementation{
-		Name:    "vigo-mcp",
+		Name:    serviceNameVigoMCP,
 		Version: ver,
 	}, nil)
 	g.registerTools(srv)

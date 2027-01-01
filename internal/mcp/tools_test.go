@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -183,18 +184,18 @@ func TestPlanParameterPollutionTraversalAuditFailClosedAndErrorClamp(t *testing.
 		Layer:     "cluster",
 		Workers:   4,
 		Params: map[string]any{
-			"cluster_id": "prod-1",
-			"action":     "destroy",
-			"dry_run":    false,
-			"layer":      "evil",
-			"workers":    999,
-			"extra":      "kept",
+			fieldClusterID: "prod-1",
+			"action":       "destroy",
+			"dry_run":      false,
+			"layer":        "evil",
+			"workers":      999,
+			"extra":        "kept",
 		},
 	})
 	if res.IsError {
 		t.Fatalf("plan returned unexpected error: %+v", res)
 	}
-	if capturedPlan["cluster_id"] != "c1" || capturedPlan["action"] != "scale" || capturedPlan["dry_run"] != true || capturedPlan["layer"] != "cluster" || capturedPlan["workers"] != float64(4) || capturedPlan["extra"] != "kept" {
+	if capturedPlan[fieldClusterID] != "c1" || capturedPlan["action"] != "scale" || capturedPlan["dry_run"] != true || capturedPlan["layer"] != "cluster" || capturedPlan["workers"] != float64(4) || capturedPlan["extra"] != "kept" {
 		t.Fatalf("parameter pollution detected in plan payload: %#v", capturedPlan)
 	}
 
@@ -336,5 +337,148 @@ func assertExtensionExecTiers(t *testing.T, gw *Gateway, opsCtx, adminCtx contex
 	}
 	if r, _, _ := gw.handleExtensionExecute(adminCtx, nil, ExecuteExtensionActionArgs{ExtensionID: "postgresql", ActionID: "vacuum-analyze", Tier: 3, PlanHash: planHash, IdempotencyKey: "ek-5", ApprovalToken: "hmac.ok"}); r.IsError {
 		t.Fatalf("Tier 3 admin execute failed: %+v", r)
+	}
+}
+
+func TestFindingReportSignsCloudEventAndEnforcesScope(t *testing.T) {
+	const secret = "test-vigo-cloudevent-secret"
+	var gotEvent client.CloudEvent
+	var gotSig, gotContentType, gotIdemHeader string
+	hookCalls := 0
+	hookSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hookCalls++
+		raw, _ := io.ReadAll(r.Body)
+		gotSig = r.Header.Get("X-Vigo-Signature-256")
+		gotContentType = r.Header.Get("Content-Type")
+		gotIdemHeader = r.Header.Get(auth.IdempotencyHeaderName)
+		if gotSig != client.SignCloudEventBody(raw, []byte(secret)) {
+			t.Errorf("signature mismatch: got %q", gotSig)
+		}
+		if err := json.Unmarshal(raw, &gotEvent); err != nil {
+			t.Errorf("decode cloudevent: %v", err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"status":"ok","incident_id":"inc_hook_1"}`))
+	}))
+	defer hookSrv.Close()
+
+	var auditBuf bytes.Buffer
+	c := client.New("http://127.0.0.1:1", hookSrv.Client())
+	c.FindingsWebhookURL = hookSrv.URL
+	c.FindingsWebhookSecret = secret
+	gw := &Gateway{Client: c, Audit: audit.NewLogger(&auditBuf), MaxResponseBytes: 4096, Metrics: &Metrics{}}
+	_ = gw.NewServer()
+
+	opsCtx := auth.WithTraceparent(auth.WithPrincipal(context.Background(), auth.Principal{
+		Subject:  "ops",
+		ClientID: "vigo-mcp-m2m",
+		TenantID: "tenant-a",
+		StoryID:  "STORY-VIGO-0900",
+		JobID:    "job-ops-1",
+		Scopes:   map[string]bool{auth.ScopeRead: true, auth.ScopeOperate: true},
+	}), "00-aaaa-bbbb-01")
+	res, _, _ := gw.handleFindingReport(opsCtx, nil, FindingReportArgs{
+		CommonArgs:       CommonArgs{JobID: "job-7"},
+		ClusterID:        "cluster-a",
+		IdempotencyKey:   "finding-idem-1",
+		FindingType:      "monitoring.finding",
+		Summary:          "node saturation detected via vigo-mcp",
+		Severity:         "warning",
+		ErrorCode:        "monitoring.node_saturation",
+		Service:          serviceNameVigoMCP,
+		Repo:             serviceNameVigoMCP,
+		Submodule:        serviceNameVigoMCP,
+		IssueActionClass: "AUTO_REMEDIATE_IN_FLOW",
+		Evidence:         map[string]any{"metric": "node_load1"},
+	})
+	if res.IsError {
+		t.Fatalf("finding report returned error: %+v", res)
+	}
+	if hookCalls != 1 {
+		t.Fatalf("expected 1 webhook call, got %d", hookCalls)
+	}
+	if gotContentType != "application/cloudevents+json" || gotSig == "" {
+		t.Fatalf("unexpected webhook headers content-type=%q sig=%q", gotContentType, gotSig)
+	}
+	if gotIdemHeader != "finding-idem-1" || gotEvent.IdempotencyKey != "finding-idem-1" {
+		t.Fatalf("idempotency key not propagated: header=%q event=%q", gotIdemHeader, gotEvent.IdempotencyKey)
+	}
+	if gotEvent.Type != ceTypeFindingReport || gotEvent.Source != ceSourceVigoMCP || gotEvent.TenantID != "tenant-a" || gotEvent.Subject != "cluster-a" || gotEvent.ID == "" {
+		t.Fatalf("unexpected cloudevent envelope: %+v", gotEvent)
+	}
+	if gotEvent.Traceparent != "00-aaaa-bbbb-01" || gotEvent.Data["summary"] != "node saturation detected via vigo-mcp" || gotEvent.Data["submodule"] != serviceNameVigoMCP || gotEvent.Data["story_id"] != "STORY-VIGO-0900" || gotEvent.Data["job_id"] != "job-7" {
+		t.Fatalf("unexpected cloudevent data: %+v", gotEvent.Data)
+	}
+	if _, ok := gotEvent.Data[fieldEvidence].(map[string]any); !ok {
+		t.Fatalf("evidence missing from cloudevent data: %#v", gotEvent.Data[fieldEvidence])
+	}
+
+	readerCtx := auth.WithPrincipal(context.Background(), auth.Principal{
+		Subject:  "reader",
+		ClientID: "vigo-mcp-m2m",
+		TenantID: "tenant-a",
+		Scopes:   map[string]bool{auth.ScopeRead: true},
+	})
+	if res, _, _ := gw.handleFindingReport(readerCtx, nil, FindingReportArgs{Summary: "should be denied"}); !res.IsError {
+		t.Fatal("expected read-only scope to be denied vigo_finding_report")
+	}
+	if hookCalls != 1 {
+		t.Fatalf("denied finding report must not call webhook, calls=%d", hookCalls)
+	}
+	if res, _, _ := gw.handleFindingReport(opsCtx, nil, FindingReportArgs{IdempotencyKey: "k"}); !res.IsError {
+		t.Fatal("expected missing summary error")
+	}
+	if res, _, _ := gw.handleFindingReport(opsCtx, nil, FindingReportArgs{Summary: "x", IdempotencyKey: "k", FindingType: "bogus"}); !res.IsError {
+		t.Fatal("expected invalid finding_type error")
+	}
+	if res, _, _ := gw.handleFindingReport(opsCtx, nil, FindingReportArgs{Summary: "x", FindingType: "alert.firing"}); !res.IsError {
+		t.Fatal("expected missing idempotency_key/fingerprint denial")
+	}
+	if hookCalls != 1 {
+		t.Fatalf("denied missing idempotency key must not call webhook, calls=%d", hookCalls)
+	}
+	if res, _, _ := gw.handleFindingReport(opsCtx, nil, FindingReportArgs{Summary: "x", FindingType: "alert.firing", Fingerprint: "fp-fallback"}); res.IsError {
+		t.Fatal("expected alert.firing finding type accepted with fingerprint fallback")
+	}
+	if gotEvent.Type != ceTypeAlertFiring || gotEvent.Subject != "x" || gotEvent.IdempotencyKey != "fp-fallback" || gotIdemHeader != "fp-fallback" {
+		t.Fatalf("alert.firing event mapping mismatch: %+v header=%q", gotEvent, gotIdemHeader)
+	}
+
+	lines := strings.Split(strings.TrimSpace(auditBuf.String()), "\n")
+	if len(lines) < 2 || !strings.Contains(lines[0], toolFindingReport) {
+		t.Fatalf("expected audit records for finding report, got %q", auditBuf.String())
+	}
+}
+
+func TestFindingMetaHelpers(t *testing.T) {
+	cases := map[string]string{
+		"":                             ceTypeFindingReport,
+		"monitoring.finding":           ceTypeFindingReport,
+		"alert.firing":                 ceTypeAlertFiring,
+		"alert.resolved":               ceTypeAlertResolved,
+		"drift.detected":               ceTypeDriftDetected,
+		"io.viovy.vigo.drift.detected": ceTypeDriftDetected,
+	}
+	for raw, want := range cases {
+		got, err := findingEventType(raw)
+		if err != nil || got != want {
+			t.Fatalf("findingEventType(%q) = %q err=%v, want %q", raw, got, err, want)
+		}
+	}
+	if _, err := findingEventType("unknown"); err == nil {
+		t.Fatal("expected unknown finding type rejected")
+	}
+	if len(clampSubject(strings.Repeat("a", 200))) != 120 {
+		t.Fatal("expected subject clamp to 120 chars")
+	}
+	id, err := newCloudEventID()
+	if err != nil || len(id) != 32 {
+		t.Fatalf("unexpected cloudevent id %q err=%v", id, err)
+	}
+	cfgGap := &Gateway{Client: &client.Client{}, Audit: audit.NewLogger(&bytes.Buffer{}), MaxResponseBytes: 4096, Metrics: &Metrics{}}
+	ctx := auth.WithPrincipal(context.Background(), auth.Principal{ClientID: "vigo-mcp-m2m", TenantID: "tenant-a", Scopes: map[string]bool{auth.ScopeOperate: true}})
+	if res, _, _ := cfgGap.handleFindingReport(ctx, nil, FindingReportArgs{Summary: "unconfigured", IdempotencyKey: "k"}); !res.IsError {
+		t.Fatal("expected unconfigured findings webhook error")
 	}
 }
